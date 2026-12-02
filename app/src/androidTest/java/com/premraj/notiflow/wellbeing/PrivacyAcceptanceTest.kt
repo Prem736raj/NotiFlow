@@ -50,10 +50,35 @@ class PrivacyAcceptanceTest {
             }; bitmap.recycle()
         }
     }
+    private var step = "init"
+    @Suppress("DEPRECATION")
+    private fun dumpUiSummary(): String {
+        val root = automation.rootInActiveWindow ?: return "activeWindow=null"
+        val labels = mutableListOf<String>()
+        val queue = ArrayDeque<android.view.accessibility.AccessibilityNodeInfo>()
+        queue.add(root)
+        while (queue.isNotEmpty() && labels.size < 40) {
+            val node = queue.removeFirst()
+            if (node.isVisibleToUser) {
+                val text = node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                val desc = node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                val entry = listOfNotNull(text, desc?.let { "desc=$it" }).joinToString("/")
+                if (entry.isNotEmpty()) labels += entry
+            }
+            for (i in 0 until node.childCount) node.getChild(i)?.let(queue::addLast)
+            node.recycle()
+        }
+        while (queue.isNotEmpty()) queue.removeFirst().recycle()
+        val pkg = (automation.windows.firstOrNull { it.isActive }?.root ?: automation.rootInActiveWindow)?.let {
+            val name = it.packageName?.toString(); it.recycle(); name
+        }
+        return "step=$step pkg=$pkg visible=${labels.distinct()}"
+    }
     private suspend fun await(text: String) {
         try { withTimeout(20_000) { while (!visible(text)) delay(100) } }
         catch (timeout: TimeoutCancellationException) {
-            screenshot("privacy-timeout.png"); throw AssertionError("Missing visible action: $text", timeout)
+            screenshot("privacy-timeout.png")
+            throw AssertionError("Missing visible action: $text (${dumpUiSummary()})", timeout)
         }
     }
     @Suppress("DEPRECATION")
@@ -107,19 +132,26 @@ class PrivacyAcceptanceTest {
         org.junit.Assume.assumeTrue("Keep an existing device credential gate and onboarding state intact",
             InstrumentationRegistry.getArguments().getString("preserveUserSecurity") != "true" || onboarding && !lock)
         try {
+            automation.executeShellCommand("input keyevent 224").close()
+            automation.executeShellCommand("wm dismiss-keyguard").close()
             preferences.onboardingComplete = true; preferences.appLockEnabled = false
             for ((language, mode) in listOf("en" to AppThemeMode.LIGHT, "hi" to AppThemeMode.AMOLED)) {
                 settings.language(language); preferences.appThemeMode = mode
                 val local = WellbeingLocales.context(context, language)
+                step = "$language:launch"
                 val activity = ActivityScenario.launch(MainActivity::class.java)
                 try {
                     val settingsTitle = context.getString(R.string.screen_settings)
                     val wellbeingTitle = context.getString(R.string.wb_home)
+                    step = "$language:home-await-settings"
                     await(settingsTitle); click(settingsTitle)
+                    step = "$language:settings-await-wellbeing"
                     await(wellbeingTitle); click(wellbeingTitle)
+                    step = "$language:wellbeing-await-home"
                     await(local.getString(R.string.wb_home))
                     val title = local.getString(R.string.wb_privacy_title)
                     println("Privacy acceptance: $language Wellbeing entry")
+                    step = "$language:wellbeing-open-privacy"
                     scrollTo(title); click(title)
                     await(local.getString(R.string.wb_privacy_heading))
                     screenshot("privacy-$language-top.png")
@@ -130,17 +162,22 @@ class PrivacyAcceptanceTest {
                     assertTrue(visible(local.getString(R.string.wb_privacy_partner)))
                     scrollTo(local.getString(R.string.wb_privacy_offline))
                     assertTrue(visible(local.getString(R.string.wb_privacy_email)))
+                    step = "$language:privacy-back-to-wellbeing"
                     click(local.getString(R.string.wb_privacy_back))
                     scrollTo(title)
+                    step = "$language:wellbeing-global-back-to-settings"
                     assertTrue(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
                     await(wellbeingTitle)
                     val policyEntry = context.getString(R.string.privacy_settings_policy)
+                    step = "$language:settings-open-privacy"
                     scrollTo(policyEntry); click(policyEntry)
                     println("Privacy acceptance: $language Settings entry and recreation")
                     await(local.getString(R.string.wb_privacy_heading))
+                    step = "$language:privacy-recreate"
                     activity.recreate()
                     await(local.getString(R.string.wb_privacy_heading))
                     assertEquals(mode, preferences.appThemeMode)
+                    step = "$language:privacy-back-to-settings"
                     click(local.getString(R.string.wb_privacy_back))
                     await(settingsTitle)
                 } finally { activity.close() }

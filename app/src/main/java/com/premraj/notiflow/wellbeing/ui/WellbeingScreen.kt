@@ -82,7 +82,7 @@ private fun WellbeingContent(onBack: () -> Unit, vm: WellbeingViewModel, languag
     val overviewList = rememberLazyListState()
     var usageDisclosureDismissed by rememberSaveable { mutableStateOf(false) }
     val showOverview = { page = WellbeingPage.OVERVIEW }
-    BackHandler(enabled = page != WellbeingPage.OVERVIEW, onBack = showOverview)
+    BackHandler { if (page != WellbeingPage.OVERVIEW) showOverview() else onBack() }
     when (page) {
         WellbeingPage.OVERVIEW -> Unit
         WellbeingPage.REPORTS -> { ReportsScreen(onBack = showOverview); return }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.content.FileProvider
 import com.premraj.notiflow.appGraph
+import com.premraj.notiflow.R
 import com.premraj.notiflow.data.MetricsTracker
 import com.premraj.notiflow.service.NotiFlowNotificationListener
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +50,10 @@ object DiagnosticsExporter {
         retentionDays: Int,
         digestEnabled: Boolean,
         eventCounts: Map<String, Long>,
-        nowTimestamp: Long = System.currentTimeMillis()
+        nowTimestamp: Long = System.currentTimeMillis(),
+        lastProcessingIssueTimestamp: Long = 0L,
+        processingIssueCount: Long = 0L,
+        latestProcessingFailed: Boolean = false
     ): JSONObject {
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.US)
         val nowStr = dateFormat.format(Date(nowTimestamp))
@@ -58,7 +62,7 @@ object DiagnosticsExporter {
         return JSONObject().apply {
             put("report_type", "NotiFlow Redacted Diagnostic Report")
             put("generated_at", nowStr)
-            put("privacy_notice", "This diagnostic report contains ZERO notification titles, bodies, senders, OTP codes, or financial transactions.")
+            put("privacy_notice", "Notification titles, bodies, senders, OTP codes and transactions are excluded. Device details, app settings, timestamps and usage counts are included and may be identifying. Review before sharing.")
 
             put("device", JSONObject().apply {
                 put("manufacturer", deviceManufacturer)
@@ -76,6 +80,9 @@ object DiagnosticsExporter {
                 put("permission_granted_in_settings", accessGranted)
                 put("service_currently_connected", serviceConnected)
                 put("last_notification_captured_at", lastCaptureStr)
+                put("last_processing_issue_at", if (lastProcessingIssueTimestamp > 0) dateFormat.format(Date(lastProcessingIssueTimestamp)) else "None recorded")
+                put("processing_issue_count", processingIssueCount)
+                put("latest_processing_failed", latestProcessingFailed)
             })
 
             put("storage", JSONObject().apply {
@@ -107,10 +114,10 @@ object DiagnosticsExporter {
         val graph = context.appGraph
         val accessGranted = NotiFlowNotificationListener.isAccessGranted(context)
         val serviceConnected = NotiFlowNotificationListener.isConnected()
-        val lastCapture = NotiFlowNotificationListener.getLastCapturedAt()
+        val captureHealth = NotiFlowNotificationListener.getCaptureHealth()
 
         val storageStats = graph.store.storageStats()
-        val expenses = graph.store.expenses.value
+        val expenseCount = graph.store.expenseCount()
         val vipCount = graph.preferences.vipRules().size
         val learnedCount = graph.preferences.learnedPreferences().size
         val quietPackagesCount = graph.preferences.quietPackages().size
@@ -120,9 +127,12 @@ object DiagnosticsExporter {
         val report = buildDiagnosticReportJson(
             accessGranted = accessGranted,
             serviceConnected = serviceConnected,
-            lastCaptureTimestamp = lastCapture,
+            lastCaptureTimestamp = captureHealth.lastCapturedAt,
+            lastProcessingIssueTimestamp = captureHealth.lastIssueAt,
+            processingIssueCount = captureHealth.issueCount,
+            latestProcessingFailed = captureHealth.latestProcessingFailed,
             storageStats = storageStats,
-            expenseCount = expenses.size,
+            expenseCount = expenseCount,
             vipCount = vipCount,
             learnedCount = learnedCount,
             quietPackagesCount = quietPackagesCount,
@@ -156,7 +166,7 @@ object DiagnosticsExporter {
             clipData = ClipData.newRawUri("NotiFlow Redacted Diagnostic Report", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val chooser = Intent.createChooser(intent, "Share Diagnostic Report").apply {
+        val chooser = Intent.createChooser(intent, context.getString(R.string.diagnostics_chooser_title)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(chooser)

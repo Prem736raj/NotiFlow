@@ -1,0 +1,19 @@
+<resources>
+    <string name="reminder_requested_time">%1$s के लिए रिमाइंडर का अनुरोध किया गया</string>
+    <string name="reminder_timing_explanation">रिमाइंडर का समय अनुमानित है और Android इसमें देरी कर सकता है। नोटिफ़िकेशन पाने के लिए Android अलर्ट चालू होने चाहिए; तय समय वाले आइटम बाद में देखें।</string>
+    <string name="reminder_requested_feedback">रिमाइंडर का अनुरोध किया गया। Android डिलीवरी में देरी कर सकता है।</string>
+    <string name="reminder_bulk_requested_feedback">एक घंटे बाद के लिए रिमाइंडर का अनुरोध किया गया। Android डिलीवरी में देरी कर सकता है।</string>
+    <string name="reminder_notification_title">NotiFlow रिमाइंडर</string>
+    <string name="reminder_public_text">रिमाइंडर का विवरण देखने के लिए NotiFlow खोलें</string>
+    <string name="reminder_source_title">रिमाइंडर · %1$s</string>
+    <string name="reminder_sensitive_text">यह संवेदनशील रिमाइंडर देखने के लिए NotiFlow खोलें</string>
+    <string name="reminder_sensitive_expanded">संवेदनशील नोटिफ़िकेशन की सामग्री छिपी है।</string>
+    <string name="reminder_no_preview">प्रीव्यू उपलब्ध नहीं है</string>
+    <string name="later_group_due">तय समय आ गया या बीत गया</string>
+    <string name="later_group_upcoming">आने वाले रिमाइंडर</string>
+    <string name="later_group_unscheduled">कोई रिमाइंडर तय नहीं है</string>
+    <string name="bulk_done_feedback">%1$d को पूरा किया गया</string>
+    <string name="bulk_archive_feedback">%1$d नोटिफ़िकेशन आर्काइव किए गए</string>
+    <string name="bulk_reminder_recovery">रिमाइंडर सेव हुए, लेकिन समय तय करने के लिए दोबारा कोशिश ज़रूरी है। NotiFlow फिर कोशिश करेगा; इन्हें बाद में देखें।</string>
+    <string name="bulk_action_failure">कार्रवाई पूरी नहीं हो सकी। कुछ आइटम या रिमाइंडर पहले ही बदल गए हो सकते हैं; दोबारा कोशिश करने से पहले उन्हें जाँचें।</string>
+</resources>

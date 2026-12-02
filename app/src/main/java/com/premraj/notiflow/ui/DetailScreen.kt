@@ -15,16 +15,20 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,7 +38,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Archive
@@ -67,18 +70,18 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -86,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.premraj.notiflow.R
 import com.premraj.notiflow.data.NotificationCategory
 import com.premraj.notiflow.data.NotificationItem
 import com.premraj.notiflow.data.NotificationPriority
@@ -93,6 +97,8 @@ import com.premraj.notiflow.data.NotificationState
 import com.premraj.notiflow.data.TransactionType
 import com.premraj.notiflow.intelligence.ActionExtractor
 import com.premraj.notiflow.intelligence.SmartAction
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -110,7 +116,7 @@ fun DetailScreen(
     onPriorityChange: (NotificationPriority) -> Unit,
     onPinnedChange: (Boolean) -> Unit,
     onVipChange: (Boolean) -> Unit,
-    onDelete: () -> Unit,
+    onDelete: suspend () -> Unit,
     onRemoveExpense: () -> Unit = {},
     onOpenOriginal: () -> Boolean
 ) {
@@ -120,9 +126,15 @@ fun DetailScreen(
     var categoryMenu by remember { mutableStateOf(false) }
     var priorityMenu by remember { mutableStateOf(false) }
     var deleteConfirm by remember { mutableStateOf(false) }
-    var showSensitiveContent by remember { mutableStateOf(!hideSensitive) }
+    var deleting by remember { mutableStateOf(false) }
+    var deleteFailed by remember { mutableStateOf(false) }
+    val deleteScope = rememberCoroutineScope()
+    var pendingUrl by remember(item.id) { mutableStateOf<SmartAction.OpenUrl?>(null) }
+    var showSensitiveContent by remember(item.id, hideSensitive) { mutableStateOf(!hideSensitive) }
     val smartActions = remember(item.id, item.title, item.body, item.category, item.state) { ActionExtractor.extract(item) }
     val extractedOtp = remember(item.id, item.title, item.body) { ActionExtractor.extractOtpCode(item.title, item.body) }
+    val previewMasked = hideSensitive && !showSensitiveContent &&
+        com.premraj.notiflow.intelligence.sensitivePreviewKind(item, extractedOtp != null) != null
     val filteredSmartActions = remember(smartActions, extractedOtp) {
         smartActions.filter { action ->
             if (extractedOtp != null && action is SmartAction.CopyCode) false
@@ -134,71 +146,99 @@ fun DetailScreen(
 
     if (deleteConfirm) {
         AlertDialog(
-            onDismissRequest = { deleteConfirm = false },
-            title = { Text("Delete from NotiFlow history?", fontWeight = FontWeight.Bold) },
-            text = { Text("This permanently removes NotiFlow’s local entry. The source app’s notifications are unaffected.") },
+            onDismissRequest = {
+                if (!deleting) {
+                    if (deleteFailed) onBack() else deleteConfirm = false
+                }
+            },
+            title = { Text(stringResource(R.string.history_single_title), fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(stringResource(R.string.history_single_explanation))
+                    if (deleteFailed) Text(stringResource(R.string.history_single_failure), color = MaterialTheme.colorScheme.error)
+                }
+            },
             confirmButton = {
                 TextButton(
-                    onClick = { deleteConfirm = false; onDelete() },
+                    enabled = !deleting,
+                    onClick = {
+                        if (deleteFailed) {
+                            onBack()
+                        } else {
+                            deleting = true
+                            deleteScope.launch {
+                                try {
+                                    onDelete()
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    deleteFailed = true
+                                } finally {
+                                    deleting = false
+                                }
+                            }
+                        }
+                    },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
+                ) { Text(stringResource(if (deleteFailed) R.string.history_check_history else if (deleting) R.string.history_deleting else R.string.history_selected_delete)) }
             },
-            dismissButton = { TextButton(onClick = { deleteConfirm = false }) { Text("Cancel") } }
+            dismissButton = {
+                if (!deleteFailed) TextButton(enabled = !deleting, onClick = { deleteConfirm = false }) { Text(stringResource(R.string.history_cancel)) }
+            }
+        )
+    }
+
+    pendingUrl?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingUrl = null },
+            title = { Text("Open external link?") },
+            text = {
+                Column {
+                    Text("This link came from a notification. Check the destination before opening it.")
+                    Spacer(Modifier.height(8.dp))
+                    Text("Destination: ${Uri.parse(action.url).host.orEmpty()}", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        action.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 4,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingUrl = null
+                    executeSmartAction(context, item, action)
+                }) { Text("Open link") }
+            },
+            dismissButton = { TextButton(onClick = { pendingUrl = null }) { Text("Cancel") } }
         )
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = {
-                    Column {
-                        Text(item.appName, maxLines = 1, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        Text(relativeTime(item.postedAt), maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                },
-                navigationIcon = {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.padding(start = 8.dp).size(40.dp)
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                        }
-                    }
-                },
-                actions = {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (item.pinned) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        IconButton(onClick = { onPinnedChange(!item.pinned) }) {
-                            Icon(
-                                Icons.Outlined.PushPin,
-                                contentDescription = if (item.pinned) "Unpin" else "Pin",
-                                tint = if (item.pinned) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = CircleShape,
-                        color = if (item.isVip) Color(0xFFF59E0B).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        IconButton(onClick = { onVipChange(!item.isVip) }) {
-                            Icon(
-                                Icons.Outlined.Star,
-                                contentDescription = if (item.isVip) "Remove VIP" else "Make VIP",
-                                tint = if (item.isVip) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
+            ScreenBar(
+                stringResource(R.string.screen_notification_detail),
+                onBack = onBack
+            ) {
+                IconButton(onClick = { onPinnedChange(!item.pinned) }) {
+                    Icon(
+                        Icons.Outlined.PushPin,
+                        contentDescription = if (item.pinned) "Unpin" else "Pin",
+                        tint = if (item.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-            )
+                IconButton(onClick = { onVipChange(!item.isVip) }) {
+                    Icon(
+                        Icons.Outlined.Star,
+                        contentDescription = if (item.isVip) "Remove VIP" else "Make VIP",
+                        tint = if (item.isVip) captureStatusColor(false) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
     ) { padding ->
         LazyColumn(
@@ -207,7 +247,7 @@ fun DetailScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Dedicated Hero OTP Card if OTP code is found
-            if (extractedOtp != null) {
+            if (extractedOtp != null && !previewMasked) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -232,7 +272,7 @@ fun DetailScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "VERIFICATION CODE",
+                                    text = "Verification code",
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         letterSpacing = 1.5.sp,
                                         fontWeight = FontWeight.Bold
@@ -285,9 +325,9 @@ fun DetailScreen(
 
                             Text(
                                 text = if (autoCopyOtp) {
-                                    "✓ Auto-copy is on. Tap below if the code is not in your clipboard."
+                                    "Auto-copy is on."
                                 } else {
-                                    "Auto-copy is off. Tap below to copy this code."
+                                    "Copy the code when you need it."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (dark) Color(0xFF6EE7B7).copy(alpha = 0.85f) else Color(0xFF047857)
@@ -298,14 +338,14 @@ fun DetailScreen(
                             Button(
                                 onClick = { copyOtpToClipboard(context, extractedOtp) },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF10B981),
-                                    contentColor = Color.White
+                                    containerColor = MaterialTheme.colorScheme.tertiary,
+                                    contentColor = MaterialTheme.colorScheme.onTertiary
                                 ),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (autoCopyOtp) "Re-Copy Code" else "Copy Code", fontWeight = FontWeight.Bold)
+                                Text(if (autoCopyOtp) "Copy again" else "Copy code", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -335,7 +375,7 @@ fun DetailScreen(
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    text = "REMOVED BY SOURCE APP",
+                                    text = "Removed by source app",
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         letterSpacing = 1.2.sp,
                                         fontWeight = FontWeight.Bold
@@ -355,7 +395,7 @@ fun DetailScreen(
             }
 
             // Smart Expense Receipt Card
-            if (item.expenseTransaction != null) {
+            if (item.expenseTransaction != null && !previewMasked) {
                 val exp = item.expenseTransaction
                 val isDebit = exp.transactionType == TransactionType.DEBIT
                 item {
@@ -368,9 +408,10 @@ fun DetailScreen(
                         border = BorderStroke(1.dp, (if (isDebit) Color(0xFFEF4444) else Color(0xFF10B981)).copy(alpha = 0.35f))
                     ) {
                         Column(Modifier.padding(18.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                            FlowRow(
+                                itemVerticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -415,9 +456,10 @@ fun DetailScreen(
                                 HorizontalDivider(color = (if (isDebit) Color(0xFFEF4444) else Color(0xFF10B981)).copy(alpha = 0.2f))
                                 Spacer(Modifier.height(12.dp))
 
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     exp.merchantOrParty?.let { party ->
                                         Column {
@@ -449,7 +491,7 @@ fun DetailScreen(
                                         Toast.makeText(context, "Amount copied: ₹${exp.amount}", Toast.LENGTH_SHORT).show()
                                     },
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isDebit) Color(0xFFEF4444) else Color(0xFF10B981)
+                                        containerColor = if (isDebit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
                                     ),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.weight(1f)
@@ -515,14 +557,14 @@ fun DetailScreen(
                         Spacer(Modifier.height(18.dp))
 
                         Text(
-                            text = item.displayTitle,
+                            text = visibleTitle(item, previewMasked, extractedOtp != null),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
 
                         Spacer(Modifier.height(10.dp))
 
-                        if (hideSensitive && !showSensitiveContent) {
+                        if (previewMasked) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),
@@ -543,15 +585,27 @@ fun DetailScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "Sensitive preview masked · Tap to reveal message",
+                                        text = "Tap to reveal the message",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
+                        } else if (item.body.isNullOrBlank()) {
+                            Text(
+                                text = stringResource(R.string.capture_content_unavailable),
+                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = stringResource(R.string.capture_content_unavailable_explanation),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         } else {
                             Text(
-                                text = item.displayBody,
+                                text = item.body,
                                 style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -562,7 +616,7 @@ fun DetailScreen(
                         // Shade status indicator pill
                         Surface(
                             shape = RoundedCornerShape(100.dp),
-                            color = if (item.isActiveOnSystem) Color(0xFF10B981).copy(alpha = 0.12f)
+                            color = if (item.isActiveOnSystem) MaterialTheme.colorScheme.tertiaryContainer
                             else MaterialTheme.colorScheme.surfaceContainerHighest
                         ) {
                             Row(
@@ -575,15 +629,15 @@ fun DetailScreen(
                                         .size(7.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (item.isActiveOnSystem) Color(0xFF10B981)
+                                            if (item.isActiveOnSystem) MaterialTheme.colorScheme.onTertiaryContainer
                                             else MaterialTheme.colorScheme.outline
                                         )
                                 )
                                 Text(
-                                    text = if (item.isActiveOnSystem) "Active in Android status bar"
-                                    else "Dismissed from Android status bar",
+                                    text = if (item.isActiveOnSystem) "Active in Android"
+                                    else "Dismissed in Android",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (item.isActiveOnSystem) Color(0xFF10B981)
+                                    color = if (item.isActiveOnSystem) MaterialTheme.colorScheme.onTertiaryContainer
                                     else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -593,9 +647,9 @@ fun DetailScreen(
             }
 
             // Quick Actions
-            if (filteredSmartActions.isNotEmpty()) {
+            if (filteredSmartActions.isNotEmpty() && !previewMasked) {
                 item {
-                    Text("Quick Actions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Suggested actions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(filteredSmartActions, key = { it.label + it.hashCode() }) { action ->
@@ -609,7 +663,9 @@ fun DetailScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    if (action is SmartAction.CreateReminder) {
+                                    if (action is SmartAction.OpenUrl) {
+                                        pendingUrl = action
+                                    } else if (action is SmartAction.CreateReminder) {
                                         showDateTimePicker(context) { onSetReminder(it) }
                                     } else {
                                         executeSmartAction(context, item, action)
@@ -628,7 +684,7 @@ fun DetailScreen(
 
             // Triage & Actions
             item {
-                Text("Triage & Actions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Manage notification", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 if (item.state == NotificationState.DONE || item.state == NotificationState.ARCHIVED) {
                     Button(
@@ -641,13 +697,13 @@ fun DetailScreen(
                         Text("Restore to inbox")
                     }
                 } else {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = { onStateChange(NotificationState.DONE) },
-                            modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -656,7 +712,6 @@ fun DetailScreen(
                         }
                         OutlinedButton(
                             onClick = { showDateTimePicker(context) { onSetReminder(it) } },
-                            modifier = Modifier.weight(1.15f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -665,7 +720,6 @@ fun DetailScreen(
                         }
                         OutlinedButton(
                             onClick = { onStateChange(NotificationState.ARCHIVED) },
-                            modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -673,6 +727,12 @@ fun DetailScreen(
                             Text("Archive")
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.reminder_timing_explanation),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (item.remindAt != null) {
@@ -708,9 +768,12 @@ fun DetailScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Column(Modifier.padding(18.dp)) {
-                        Text("Intelligence & Rules", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Classification and rules", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Box {
                                 OutlinedButton(
                                     onClick = { categoryMenu = true },
@@ -848,7 +911,7 @@ fun DetailScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Column(Modifier.padding(18.dp)) {
-                        Text("Source App & Data", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Source app and data", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(12.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
@@ -868,12 +931,12 @@ fun DetailScreen(
                             ) {
                                 Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Delete history")
+                                Text(stringResource(R.string.history_single_action))
                             }
                         }
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "${item.packageName}\n100% stored on device in encrypted local SQLite.",
+                            "${item.packageName}\nStored on this device in app-private SQLite. Encrypted archives are available when exporting.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -896,8 +959,11 @@ private fun showDateTimePicker(context: Context, onSelected: (Long) -> Unit) {
                         set(year, month, day, hour, minute, 0)
                         set(Calendar.MILLISECOND, 0)
                     }
-                    if (selected.timeInMillis <= System.currentTimeMillis()) selected.add(Calendar.DAY_OF_YEAR, 1)
-                    onSelected(selected.timeInMillis)
+                    if (selected.timeInMillis > System.currentTimeMillis()) {
+                        onSelected(selected.timeInMillis)
+                    } else {
+                        Toast.makeText(context, "Choose a future date and time", Toast.LENGTH_SHORT).show()
+                    }
                 },
                 initial.get(Calendar.HOUR_OF_DAY),
                 initial.get(Calendar.MINUTE),
@@ -907,7 +973,9 @@ private fun showDateTimePicker(context: Context, onSelected: (Long) -> Unit) {
         initial.get(Calendar.YEAR),
         initial.get(Calendar.MONTH),
         initial.get(Calendar.DAY_OF_MONTH)
-    ).show()
+    ).apply {
+        datePicker.minDate = System.currentTimeMillis() - 60_000L
+    }.show()
 }
 
 private fun executeSmartAction(context: Context, item: NotificationItem, action: SmartAction) {

@@ -79,9 +79,17 @@ Excluding an app does not automatically delete history that was captured previou
 
 ## Data retention and deletion
 
+Optional app limits use a separate Accessibility service that observes app identifiers, shows pause screens over selected apps and can return to Home. It cannot read window content. Limit rules, daily snooze grants, goal targets and derived streaks/badges stay local in DataStore/Room. Users can turn limits off or revoke access at any time. The Wellbeing widget displays aggregate screen time and observed short counts with the usage refresh time.
+
+Daily/weekly/monthly wellbeing reports are generated from local usage records and include app-level usage, observed counters, charts and an informational habit score. They stay on-device. Optional notifications announce availability without showing usage details. Users can explicitly export a report as PDF/image and choose a recipient through Android sharing; that selected file can then leave the device. Clear Wellbeing history removes stored reports; cached export files expire on subsequent exports after one day.
+
+Optional short-video counting requires separate in-app consent and Android Accessibility approval. Visible screen structure and limited labels in YouTube, Instagram and Facebook are processed transiently to estimate impressions and mode duration. Only app identifiers, event times, counts and mode intervals are stored locally. Labels, usernames, captions, URLs and screenshots are not saved or uploaded. Optional debug is memory-only resource IDs/event metadata. Users can stop counting, revoke Accessibility or delete video history independently in Digital Wellbeing. An optional accessibility overlay shows totals; a foreground notification offers a stop action.
+
+Optional Digital Wellbeing reads Android app identifiers and foreground-activity timestamps only after in-app consent and Usage Access approval. Optional pickup observation records screen-on and unlock event times through a visible foreground service. Data stays in a separate application-private Room database; consent and category preferences use DataStore. No usage data is uploaded or shared. Users can stop collection and delete Wellbeing history independently of notification history. Android maintains its own system usage history and enabling Wellbeing again can import today's usage.
+
 NotiFlow provides local-history deletion controls. “Clear all” removes NotiFlow's notification database content and derived expense rows and cancels reminder work associated with deleted history.
 
-Additional retention/cleanup behavior may remove old low-value records according to app settings. Cleanup must protect pinned/VIP/reminder content according to the current implementation.
+Additional retention/cleanup behavior may remove old low-value notification records according to app settings. Automatic cleanup preserves pinned, VIP, Later, and scheduled-reminder items. Derived financial transactions remain in the local expense history when their source notifications expire automatically, as explained by the public policy. Explicitly deleting a notification also deletes its linked transaction, and Clear All removes notification and expense history together.
 
 Before release, all deletion paths must be device/integration-tested for notification rows, expense rows, learned rules where applicable, and WorkManager jobs.
 
@@ -89,7 +97,7 @@ Before release, all deletion paths must be device/integration-tested for notific
 
 Backup export requires a user-provided passphrase; NotiFlow does not use a universal built-in backup password.
 
-The current version-3 archive includes notification fields, VIP rules, and automation rules. Restore is transactional and skips duplicate notification keys; reminder schedules are not recreated. Derived expense rows are exported separately as CSV and are not included in the encrypted archive.
+The current version-3 archive includes notification fields (including pending reminder due times), VIP rules, and automation rules. Notification rows are imported in one database transaction and duplicate notification keys are skipped. Rules and reminder scheduling are applied separately, so an interrupted restore may be partial; the app reports an incomplete restore and it can be retried. Pending reminder work is reconciled after import and app startup; restored due reminders may alert shortly afterward if Android allows notification posting. Derived expense rows are exported separately as CSV and are not included in the encrypted archive.
 
 The optional home-screen widget displays aggregate counts only. It never receives notification titles, message bodies, senders, OTP codes, or expense details.
 
@@ -122,4 +130,18 @@ Before this document becomes the published Play privacy policy, add:
 
 ## User choices
 
+Wellbeing insights derive unlock-to-app matches and hourly usage patterns from
+existing on-device records. An explicitly saved seven-day baseline contains dates,
+time zone and a total, used to estimate later screen-time changes. It can be deleted
+independently and is also removed when Wellbeing history is cleared. Language and
+preferred replacement activity are local preferences. Breathing/reading/walking
+timers do not use sensors or upload completions. No new observations are collected
+for these insights.
+
 Users can decline Notification Access and continue into the app with capture-dependent features unavailable. Optional OTP copying, expense derivation, notification posting, and future local AI capabilities are separate controls and must not silently override a user's explicit choice.
+
+## Optional content protection network exception (24 October 2026)
+
+The APK now declares INTERNET for protection features. The local DNS VPN forwards allowed queries over authenticated TLS to Cloudflare (query names and normal network metadata are visible to that resolver); it has no remote VPN gateway. Browser URLs/titles are matched transiently on-device. Only daily reason/count aggregates are persisted. Optional weekly HTTPS GitHub list downloads contain no browsing data.
+
+The user explicitly authorized an opt-in trusted-partner HTTPS webhook. Its payload is limited to a generic protection-disabled event. No browsing, usage, count, contact or device identifiers are sent. Endpoint URLs are encrypted with Android Keystore. Removing consent cancels queued work; delivery cannot be guaranteed after uninstall/force-stop. Disclose recipient network metadata, DNS bypass limitations, and update Play declarations before release. The protection PIN is a salted PBKDF2 hash distinct from the device-credential inbox lock.

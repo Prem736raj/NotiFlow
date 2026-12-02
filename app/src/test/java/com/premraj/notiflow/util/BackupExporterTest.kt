@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -14,6 +15,15 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 class BackupExporterTest {
+
+    @Test
+    fun archiveReaderAcceptsTheLimitAndRejectsTheNextByte() {
+        val contents = "0123456789".toByteArray()
+        assertEquals("0123456789", BackupExporter.readArchive(ByteArrayInputStream(contents), 10))
+        val failure = runCatching { BackupExporter.readArchive(ByteArrayInputStream(contents), 9) }
+        assertTrue(failure.exceptionOrNull() is BackupExporter.ArchiveTooLargeException)
+        assertEquals("", BackupExporter.readArchive(ByteArrayInputStream(byteArrayOf()), 0))
+    }
 
     @Test
     fun testExportExpensesToCsv() {
@@ -108,6 +118,32 @@ class BackupExporterTest {
         )
         val password = "StrongUserPassphrase#2026"
 
+        val streamed = java.io.File.createTempFile("notiflow-stream-test-", ".enc")
+        try {
+            BackupExporter.writeStreamingBackup(streamed, sequenceOf(item), 1, vipRules, automationRules, password)
+            val streamedPayload = streamed.readText()
+            assertFalse(streamedPayload.contains("Secret Alert"))
+            val streamedArchive = BackupExporter.prepareArchive(streamedPayload, password)
+            assertEquals(1, streamedArchive.notificationCount)
+            assertEquals(2, streamedArchive.vipRuleCount)
+            assertEquals(1, streamedArchive.automationRuleCount)
+            assertEquals("Secret Alert", BackupExporter.notificationItemsFromArchive(streamedArchive.root).single().title)
+            assertTrue(BackupExporter.decryptBackup(streamedPayload, "WrongPassword123").exceptionOrNull() is BackupExporter.InvalidPasswordException)
+        } finally { streamed.delete() }
+
+        val tooSmall = java.io.File.createTempFile("notiflow-stream-limit-", ".enc")
+        val failure = runCatching {
+            BackupExporter.writeStreamingBackup(tooSmall, sequenceOf(item), 1, vipRules, automationRules, password, maxBytes = 64)
+        }
+        assertTrue(failure.exceptionOrNull() is BackupExporter.ArchiveTooLargeException)
+        assertFalse(tooSmall.exists())
+
+        val mismatch = java.io.File.createTempFile("notiflow-stream-count-", ".enc")
+        assertTrue(runCatching {
+            BackupExporter.writeStreamingBackup(mismatch, sequenceOf(item), 2, vipRules, automationRules, password)
+        }.isFailure)
+        assertFalse(mismatch.exists())
+
         val encryptedPayload = BackupExporter.createEncryptedBackup(
             notifications = listOf(item),
             vipRules = vipRules,
@@ -116,6 +152,14 @@ class BackupExporterTest {
         )
 
         assertTrue(encryptedPayload.isNotBlank())
+
+        val preview = BackupExporter.prepareArchive(encryptedPayload, password)
+        org.junit.Assert.assertEquals(3, preview.version)
+        org.junit.Assert.assertEquals(1, preview.notificationCount)
+        org.junit.Assert.assertEquals(2, preview.vipRuleCount)
+        org.junit.Assert.assertEquals(1, preview.automationRuleCount)
+        org.junit.Assert.assertNotNull(preview.createdAt)
+        org.junit.Assert.assertEquals("test_key", BackupExporter.notificationItemsFromArchive(preview.root).single().notificationKey)
 
         val result = BackupExporter.decryptBackup(encryptedPayload, password)
         assertTrue(result.isSuccess)
@@ -168,23 +212,72 @@ class BackupExporterTest {
 
     @Test
     fun testDecryptsLegacyEnvelopeWithoutHeader() {
-        val salt = ByteArray(16) { it.toByte() }
-        val iv = ByteArray(12) { it.toByte() }
         val plainText = """{"version":3,"format":"notiflow-archive-v3","notifications":[],"vip_rules":[]}"""
-
-        val keySpec = PBEKeySpec("LegacyPassword123".toCharArray(), salt, 10_000, 256)
-        val keyFactory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val secretKey = SecretKeySpec(keyFactory.generateSecret(keySpec).encoded, "AES")
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
-        val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-
-        val combined = salt + iv + cipherText
-        val payload = Base64Compat.encodeToString(combined)
+        val payload = legacyPayload(plainText)
 
         val result = BackupExporter.decryptBackup(payload, "LegacyPassword123")
         assertTrue(result.isSuccess)
         assertEquals(3, result.getOrThrow().getInt("version"))
+    }
+
+    @Test
+    fun malformedArchiveContentsAreRejectedBeforeRestore() {
+        val malformed = listOf(
+            """{}""",
+            """{"version":4,"notifications":[]}""",
+            """{"version":"bad","notifications":[]}""",
+            """{"version":3,"format":"other","notifications":[]}""",
+            """{"notifications":{},"vip_rules":[]}""",
+            """{"notifications":[null]}""",
+            """{"notifications":[{"posted_at":0}]}""",
+            """{"notifications":[{"posted_at":1,"remind_at":"tomorrow"}]}""",
+            """{"notifications":[{"posted_at":1,"remind_at":1.5}]}""",
+            """{"notifications":[{"posted_at":1,"updated_at":-1}]}""",
+            """{"notifications":[{"posted_at":1,"state":"UNKNOWN"}]}""",
+            """{"notifications":[{"posted_at":1,"priority":42}]}""",
+            """{"notifications":[{"posted_at":1,"category":"UNKNOWN"}]}""",
+            """{"notifications":[{"posted_at":1,"pinned":"true"}]}""",
+            """{"notifications":[{"posted_at":1,"title":{"text":"hello"}}]}""",
+            """{"notifications":[{"posted_at":1,"package":42}]}""",
+            """{"notifications":[{"posted_at":1,"confidence":"0.9"}]}""",
+            """{"notifications":[{"posted_at":1,"confidence":1e100}]}""",
+            """{"notifications":[{"posted_at":1,"amount_hint":"100"}]}""",
+            """{"notifications":[],"item_count":1}""",
+            """{"notifications":[],"vip_rules":[null]}""",
+            """{"notifications":[],"automation_rules":[{"keyword":"x","action":"UNKNOWN"}]}""",
+            """{"notifications":[],"automation_rules":[{"keyword":"x","action":"HIGH_PRIORITY","enabled":"false"}]}""",
+            """{"notifications":[],"automation_rules":[{"keyword":"x","action":"HIGH_PRIORITY","package":42}]}"""
+        )
+        malformed.forEach { json ->
+            val result = BackupExporter.decryptBackup(legacyPayload(json), "LegacyPassword123")
+            assertTrue("Expected rejection for $json", result.exceptionOrNull() is BackupExporter.CorruptArchiveException)
+        }
+    }
+
+    @Test
+    fun legacyNullTextFieldsUseDefaultsInsteadOfLiteralNull() {
+        val json = """{"notifications":[{"posted_at":1,"notification_key":null,"package":null,"app_name":null,"title":null,"body":null,"sender":null}],"automation_rules":[{"id":null,"keyword":"invoice","package":null,"action":"PIN"}]}"""
+        val root = BackupExporter.decryptBackup(legacyPayload(json), "LegacyPassword123").getOrThrow()
+        val item = BackupExporter.notificationItemsFromArchive(root).single()
+        assertEquals("unknown", item.packageName)
+        assertEquals("unknown", item.appName)
+        assertEquals("restored:unknown:1:0", item.notificationKey)
+        assertEquals(null, item.title)
+        assertEquals(null, item.body)
+        assertEquals(null, item.sender)
+        val rule = BackupExporter.automationRulesFromArchive(root).single()
+        assertEquals("restored-rule-0", rule.id)
+        assertEquals(null, rule.packageName)
+    }
+
+    private fun legacyPayload(plainText: String): String {
+        val salt = ByteArray(16) { it.toByte() }
+        val iv = ByteArray(12) { it.toByte() }
+        val keySpec = PBEKeySpec("LegacyPassword123".toCharArray(), salt, 10_000, 256)
+        val secretKey = SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(keySpec).encoded, "AES")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+        return Base64Compat.encodeToString(salt + iv + cipher.doFinal(plainText.toByteArray(Charsets.UTF_8)))
     }
 
     @Test

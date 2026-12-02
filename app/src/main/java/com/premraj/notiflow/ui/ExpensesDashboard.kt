@@ -34,6 +34,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,42 +51,69 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.premraj.notiflow.data.ExpenseCategory
+import com.premraj.notiflow.data.ExpenseCursor
+import com.premraj.notiflow.data.ExpensePage
 import com.premraj.notiflow.data.ExpenseSummary
 import com.premraj.notiflow.data.ExpenseTimeRange
 import com.premraj.notiflow.data.ExpenseTransaction
-import com.premraj.notiflow.data.NotificationItem
 import com.premraj.notiflow.data.TransactionType
+import com.premraj.notiflow.data.readNotificationData
 import java.util.Locale
 
 @Composable
 fun ExpensesDashboard(
-    notifications: List<NotificationItem>,
-    expenses: List<ExpenseTransaction>,
-    onGetExpenseSummary: suspend (ExpenseTimeRange) -> ExpenseSummary,
-    onOpenNotification: (NotificationItem) -> Unit,
+    notificationRevision: Long,
+    onGetExpenseSummary: suspend (ExpenseTimeRange, Long) -> ExpenseSummary,
+    onGetExpensePage: suspend (ExpenseTimeRange, Long, TransactionType?, ExpenseCursor?) -> ExpensePage,
+    onOpenNotificationId: (Long) -> Unit,
+    expenseTrackingEnabled: Boolean,
+    onSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedRange by remember { mutableStateOf(ExpenseTimeRange.THIS_MONTH) }
     var transactionFilter by remember { mutableStateOf<TransactionType?>(null) }
+    var retry by remember { mutableStateOf(0) }
     val dark = LocalNotiFlowDarkTheme.current
+    val rangeNow = remember(selectedRange, notificationRevision) { System.currentTimeMillis() }
+    var cursors by remember(selectedRange, transactionFilter, notificationRevision) {
+        mutableStateOf<List<ExpenseCursor?>>(listOf(null))
+    }
 
-    val summary by produceState(
-        initialValue = ExpenseSummary(0.0, 0.0, 0.0, 0, 0, emptyMap(), emptyList()),
+    val summaryResult by produceState<Result<ExpenseSummary>?>(
+        initialValue = null,
         key1 = selectedRange,
-        key2 = expenses
+        key2 = notificationRevision,
+        key3 = retry
     ) {
-        value = onGetExpenseSummary(selectedRange)
+        value = readNotificationData("Load expense summary") { onGetExpenseSummary(selectedRange, rangeNow) }
     }
 
-    val filteredTransactions = remember(summary.transactions, transactionFilter) {
-        if (transactionFilter == null) summary.transactions
-        else summary.transactions.filter { it.transactionType == transactionFilter }
+    val pageResult by produceState<Result<ExpensePage>?>(null, selectedRange, transactionFilter, notificationRevision, cursors.last(), retry) {
+        value = null
+        value = readNotificationData("Load expense page") {
+            onGetExpensePage(selectedRange, rangeNow, transactionFilter, cursors.last())
+        }
     }
+    if (summaryResult?.isFailure == true || pageResult?.isFailure == true) {
+        NotificationLoadError(modifier.padding(horizontal = 16.dp)) { retry++ }
+        return
+    }
+    val summary = summaryResult?.getOrNull() ?: ExpenseSummary(0.0, 0.0, 0.0, 0, 0, emptyMap())
+    val page = pageResult?.getOrNull()
+    val filteredTransactions = page?.items.orEmpty()
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (!expenseTrackingEnabled) {
+            ScreenPanel(Modifier.padding(horizontal = 16.dp)) {
+                Text("Expense tracking is off", style = MaterialTheme.typography.titleMedium)
+                Text("Allow NotiFlow to recognize transactions in new payment notifications.",
+                    style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = onSettings) { Text("Open settings") }
+            }
+        }
         // Time range filter row
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -111,7 +139,7 @@ fun ExpensesDashboard(
                 .padding(horizontal = 16.dp),
             shape = RoundedCornerShape(24.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                containerColor = MaterialTheme.colorScheme.surface
             ),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         ) {
@@ -121,9 +149,9 @@ fun ExpensesDashboard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            text = "TOTAL SPENT (${selectedRange.label.uppercase(Locale.ROOT)})",
+                            text = "Spent · ${selectedRange.label}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -224,7 +252,7 @@ fun ExpensesDashboard(
                             }
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "${summary.transactions.size} records",
+                                text = "${summary.debitCount + summary.creditCount} records",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -340,7 +368,9 @@ fun ExpensesDashboard(
         }
 
         // Transaction items or empty state
-        if (filteredTransactions.isEmpty()) {
+        if (page == null) {
+            Text("Loading transactions…", modifier = Modifier.padding(horizontal = 16.dp))
+        } else if (filteredTransactions.isEmpty()) {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -391,16 +421,22 @@ fun ExpensesDashboard(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 for (tx in filteredTransactions) {
-                    val matchingNotification = notifications.firstOrNull { it.id == tx.notificationId }
                     ExpenseTransactionCard(
                         transaction = tx,
-                        onClick = {
-                            if (matchingNotification != null) {
-                                onOpenNotification(matchingNotification)
-                            }
-                        }
+                        onClick = { onOpenNotificationId(tx.notificationId) }
                     )
                 }
+            }
+        }
+        if (page != null && (cursors.size > 1 || page.next != null)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = { cursors = cursors.dropLast(1) }, enabled = cursors.size > 1) { Text("Previous") }
+                Text("Page ${cursors.size}", style = MaterialTheme.typography.labelMedium)
+                TextButton(onClick = { page.next?.let { cursors = cursors + it } }, enabled = page.next != null) { Text("Next") }
             }
         }
     }

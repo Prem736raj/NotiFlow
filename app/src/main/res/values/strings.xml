@@ -1,4 +1,7 @@
 <resources>
-    <string name="app_name">NotiFlow</string>
+    <string name="browser_protection_description">Reads supported browser address bars and limited visible page titles/headings to block matching adult domains and keywords. Can return Home and show a cooldown. No browsing text or screenshots are saved. Enable only after reviewing the in-app disclosure.</string>
+    <string name="reduction_accessibility_description">Observes app changes to enforce your selected daily limits, focus and bedtime schedules. Displays a pause screen and can return to Home. Does not read window content. Enable only after reviewing the in-app disclosure.</string>
+    <string name="short_video_accessibility_description">Optional local short-video counting in YouTube, Instagram and Facebook. Reads visible screen structure and limited labels to detect video changes. Does not interact with apps, record messages, store video text, or upload data. Enable only after reviewing the disclosure in Digital Wellbeing.</string>
+    <string name="app_name" translatable="false">NotiFlow</string>
     <string name="notification_listener_label">NotiFlow notification access</string>
 </resources>

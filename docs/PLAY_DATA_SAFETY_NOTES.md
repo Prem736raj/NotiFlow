@@ -57,3 +57,21 @@ Requests for permissions/APIs that expose sensitive information must be necessar
 - Prominent disclosure best practices: https://support.google.com/googleplay/android-developer/answer/11150561
 - Data Safety form definitions: https://support.google.com/googleplay/android-developer/answer/10787469
 - Permissions/APIs accessing sensitive information: https://support.google.com/googleplay/android-developer/answer/16558241
+
+
+## Module 5 approved network exceptions — 26 October 2026
+
+The original local-only wording is amended by SPEC_DIGITAL_WELLBEING.md.
+Allowed DNS queries go to Cloudflare 1.1.1.1:853 with TLS hostname verification
+(cloudflare-dns.com). Locally blocked names are not forwarded. Optional blocklist
+updates fetch a fixed public GitHub URL without browsing/usage data. The separately
+consented partner webhook defaults off and sends exactly
+`{"event":"protection_disabled"}`; no component, timestamp, ID, browsing, usage or
+counter is included. Recipients see ordinary IP/connection metadata. Repeated
+attempts may duplicate this event. No real partner endpoint is contacted by tests.
+
+P8 coverage and P11 anti-bypass are accepted limitations, documented in
+PROTECTION_MODULE.md. P15 is an external gate. Final Data Safety/network review,
+Accessibility/VPN declarations, reviewer video, published policy identity and Play
+review must still be completed against the release artifact and Console account.
+A debug build or these notes cannot establish Play approval.

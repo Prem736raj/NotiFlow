@@ -1,0 +1,11 @@
+<resources>
+    <string name="diagnostics_review_title">डायग्नोस्टिक रिपोर्ट की समीक्षा करें</string>
+    <string name="diagnostics_review_explanation">इस रिपोर्ट में आपके डिवाइस का मॉडल, Android वर्शन, ऐप की सेटिंग, नोटिफ़िकेशन मिलने का समय और स्थानीय उपयोग की गिनती शामिल है। नोटिफ़िकेशन की सामग्री शामिल नहीं है। रिपोर्ट अंग्रेज़ी में है।</string>
+    <string name="diagnostics_share">रिपोर्ट शेयर करें</string>
+    <string name="diagnostics_share_failed">शेयर करने का मेन्यू नहीं खुल सका। कृपया फिर कोशिश करें।</string>
+    <string name="diagnostics_prepare_failed">डायग्नोस्टिक रिपोर्ट तैयार नहीं हो सकी। कृपया फिर कोशिश करें।</string>
+    <string name="diagnostics_preparing">तैयार हो रही है…</string>
+    <string name="diagnostics_entry">डायग्नोस्टिक्स</string>
+    <string name="diagnostics_privacy_notice">डायग्नोस्टिक्स में नोटिफ़िकेशन का टेक्स्ट, भेजने वाले, OTP और लेन-देन शामिल नहीं हैं, लेकिन डिवाइस और उपयोग की जानकारी शामिल है। इसे केवल भरोसेमंद व्यक्ति के साथ शेयर करें।</string>
+    <string name="diagnostics_chooser_title">डायग्नोस्टिक रिपोर्ट शेयर करें</string>
+</resources>

@@ -1,0 +1,28 @@
+<resources>
+    <string name="rule_new">नया ऑटोमेशन नियम</string>
+    <string name="rule_explanation">नोटिफ़िकेशन के शीर्षक, संदेश या भेजने वाले में कोई शब्द या वाक्यांश खोजें। चाहें तो एक ऐप तक सीमित करें। बड़े-छोटे अक्षरों और अतिरिक्त स्पेस का फ़र्क नहीं होता।</string>
+    <string name="rule_keyword">शब्द या वाक्यांश</string>
+    <string name="rule_example">जैसे बिल, सर्वर बंद</string>
+    <string name="rule_any_app">कोई भी ऐप</string>
+    <string name="rule_action">कार्रवाई</string>
+    <string name="rule_action_pin">महत्वपूर्ण में पिन करें</string>
+    <string name="rule_action_priority">उच्च प्राथमिकता दें</string>
+    <string name="rule_action_archive">अपने आप आर्काइव करें</string>
+    <string name="rule_action_pin_description">मिलते अलर्ट को कार्रवाई करने तक सबसे ऊपर रखें।</string>
+    <string name="rule_action_priority_description">मिलते अलर्ट को महत्वपूर्ण सेक्शन में ऊपर दिखाएं।</string>
+    <string name="rule_action_archive_description">मिलते अलर्ट इनबॉक्स से हटाकर हिस्ट्री में ले जाएं।</string>
+    <string name="rule_action_scope">नियम नए अलर्ट और अपडेट पर डिवाइस में चलते हैं। वे NotiFlow में सेव आइटम बदलते हैं, मूल ऐप का नोटिफ़िकेशन नहीं। आर्काइव किए आइटम हिस्ट्री में रहते हैं।</string>
+    <string name="rule_precedence">एक से अधिक नियम मिलने पर आर्काइव, पिन से पहले लागू होता है; उच्च प्राथमिकता फिर भी लागू हो सकती है। पिन और आर्काइव केवल सक्रिय आइटम पर लागू होते हैं। आपके द्वारा चुनी प्राथमिकता बनी रहती है। नियम बंद करने से आगे की कार्रवाई रुकती है, पुराने बदलाव वापस नहीं होते।</string>
+    <string name="rule_preview">सेव हिस्ट्री में प्रीव्यू देखें</string>
+    <string name="rule_preview_enter">उदाहरण देखने के लिए कोई वाक्यांश लिखें।</string>
+    <string name="rule_preview_checking">सेव हिस्ट्री जांची जा रही है…</string>
+    <string name="rule_preview_none">कोई सेव नोटिफ़िकेशन नहीं मिला। आगे आने वाले नोटिफ़िकेशन मिल सकते हैं।</string>
+    <string name="rule_preview_count">मिलते सेव नोटिफ़िकेशन: %1$d। ये केवल उदाहरण हैं; नियम बनाने से ये आइटम अभी नहीं बदलेंगे।</string>
+    <string name="rule_preview_hidden">संवेदनशील प्रीव्यू छिपा है</string>
+    <string name="rule_create">नियम बनाएं</string>
+    <string name="rule_count">ऑटोमेशन नियम (%1$d)</string>
+    <string name="rule_list_explanation">आने वाले नोटिफ़िकेशन और अपडेट में शब्द खोजकर उन्हें आर्काइव, पिन या हाइलाइट करें। नियम बंद करने से पुराने बदलाव वापस नहीं होते।</string>
+    <string name="rule_toggle_description">%1$s का नियम चालू या बंद करें</string>
+    <string name="rule_delete_description">%1$s का नियम मिटाएं</string>
+    <string name="rule_add">ऑटोमेशन नियम जोड़ें</string>
+</resources>

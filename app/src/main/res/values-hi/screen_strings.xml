@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="screen_search">खोजें</string>
+    <string name="screen_settings">सेटिंग्स</string>
+    <string name="screen_notification_detail">सूचना का विवरण</string>
+    <string name="inbox_important">ज़रूरी</string>
+    <string name="inbox_later">बाद में</string>
+    <string name="inbox_all">सभी</string>
+    <string name="inbox_all_notifications">सभी सूचनाएँ</string>
+    <string name="inbox_more">और</string>
+    <string name="inbox_digest">सारांश</string>
+    <string name="inbox_history">इतिहास</string>
+    <string name="inbox_removed">हटाई गई सूचनाएँ</string>
+    <string name="inbox_expenses">खर्च</string>
+    <string name="inbox_insights">सूचनाओं का विश्लेषण</string>
+    <plurals name="inbox_selected">
+        <item quantity="one">%1$d चुनी गईं</item>
+        <item quantity="other">%1$d चुनी गईं</item>
+    </plurals>
+    <string name="inbox_cancel_selection">चयन रद्द करें</string>
+    <string name="inbox_clear_loaded">दिख रही सूचनाओं का चयन हटाएँ</string>
+    <string name="inbox_select_loaded">दिख रही सूचनाएँ चुनें</string>
+    <string name="inbox_select">सूचनाएँ चुनें</string>
+    <string name="inbox_overview">इनबॉक्स की झलक</string>
+    <string name="inbox_high_priority">ऊँची प्राथमिकता</string>
+    <string name="inbox_due_today">आज देय</string>
+    <string name="inbox_overdue">समय बीत गया</string>
+    <string name="inbox_high_only">केवल ऊँची प्राथमिकता</string>
+    <string name="inbox_no_important">कोई ज़रूरी सूचना नहीं</string>
+    <string name="inbox_no_important_description">सूचनाओं की अनुमति देने के बाद नई ज़रूरी सूचनाएँ यहाँ दिखेंगी।</string>
+    <string name="settings_shortcuts">सेटिंग्स के शॉर्टकट</string>
+    <string name="settings_appearance">दिखावट</string>
+    <string name="settings_appearance_digest">दिखावट और सारांश</string>
+    <string name="settings_capture_rules">सूचना संग्रह और नियम</string>
+    <string name="settings_privacy_short">गोपनीयता</string>
+    <string name="settings_storage_backups">स्टोरेज और बैकअप</string>
+    <string name="settings_wellbeing_detail">स्क्रीन समय, रिपोर्ट और ऐप की सीमाएँ</string>
+    <string name="media_saved_title">सेव किया गया मीडिया</string>
+    <string name="media_saved_empty">कोई मीडिया सेव नहीं है</string>
+    <string name="media_saved_empty_description">WhatsApp से सेव किए गए फ़ोटो और वीडियो यहाँ दिखेंगे। एक बार देखने वाला मीडिया सेव नहीं हो सकता।</string>
+    <string name="media_saved_description">WhatsApp से सेव की गई निजी कॉपियाँ</string>
+    <string name="media_saved_delete_all">सभी हटाएँ</string>
+    <string name="detail_unavailable_title">सूचना उपलब्ध नहीं है</string>
+    <string name="notification_load_error">सूचनाएँ लोड नहीं हो सकीं।</string>
+    <string name="detail_unavailable_body">यह सूचना सेव किए गए इतिहास में नहीं मिली।</string>
+    <string name="search_notifications_hint">सूचनाएँ खोजें</string>
+</resources>

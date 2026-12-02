@@ -12,7 +12,7 @@ import org.junit.Test
  * Unit tests for DiagnosticsExporter.
  *
  * Validates P1 Roadmap observability requirement:
- * On-device health and consent-based diagnostics that NEVER include notification text or PII.
+ * On-device health and consent-based diagnostics without notification content.
  */
 class DiagnosticsExporterTest {
 
@@ -42,13 +42,17 @@ class DiagnosticsExporterTest {
             retentionDays = 30,
             digestEnabled = true,
             eventCounts = eventCounts,
-            nowTimestamp = 1729512000000L
+            nowTimestamp = 1729512000000L,
+            lastProcessingIssueTimestamp = 1729511000000L,
+            processingIssueCount = 2L,
+            latestProcessingFailed = true
         )
 
         assertNotNull(json)
         assertEquals("NotiFlow Redacted Diagnostic Report", json.getString("report_type"))
         assertTrue(json.has("generated_at"))
-        assertTrue(json.getString("privacy_notice").contains("ZERO notification titles, bodies, senders, OTP codes"))
+        assertTrue(json.getString("privacy_notice").contains("Notification titles, bodies, senders, OTP codes and transactions are excluded"))
+        assertTrue(json.getString("privacy_notice").contains("Device details, app settings, timestamps and usage counts are included"))
 
         val device = json.getJSONObject("device")
         assertEquals("Google", device.getString("manufacturer"))
@@ -64,6 +68,9 @@ class DiagnosticsExporterTest {
         assertTrue(health.getBoolean("permission_granted_in_settings"))
         assertTrue(health.getBoolean("service_currently_connected"))
         assertFalse(health.getString("last_notification_captured_at").isEmpty())
+        assertTrue(health.getBoolean("latest_processing_failed"))
+        assertEquals(2L, health.getLong("processing_issue_count"))
+        assertFalse(health.getString("last_processing_issue_at").isEmpty())
 
         val storage = json.getJSONObject("storage")
         assertEquals(150, storage.getInt("notification_records_count"))
@@ -84,7 +91,7 @@ class DiagnosticsExporterTest {
     }
 
     @Test
-    fun testBuildDiagnosticReportJson_zeroPiiGuarantee() {
+    fun testBuildDiagnosticReportJson_excludesNotificationContentFields() {
         val eventCounts = MetricsTracker.KNOWN_EVENTS.associateWith { 1L }
         val json = DiagnosticsExporter.buildDiagnosticReportJson(
             accessGranted = true,
@@ -114,7 +121,7 @@ class DiagnosticsExporterTest {
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val key = keys.next()
-                assertFalse("Diagnostic report must NEVER have PII key: $key", forbiddenKeys.contains(key.lowercase()))
+                assertFalse("Diagnostic report must not contain notification-content key: $key", forbiddenKeys.contains(key.lowercase()))
                 when (val value = obj.get(key)) {
                     is JSONObject -> checkJsonForPii(value)
                     is String -> {

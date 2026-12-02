@@ -1,0 +1,26 @@
+<resources>
+    <string name="demo_intro_label">उदाहरण इनबॉक्स</string>
+    <string name="demo_open">डेमो इनबॉक्स आज़माएँ</string>
+    <string name="demo_title">डेमो इनबॉक्स</string>
+    <string name="demo_disclosure">ये अलर्ट काल्पनिक हैं। इस स्क्रीन को बंद करने पर अभ्यास के बदलाव मिट जाते हैं। इनसे आपके सेव किए नोटिफ़िकेशन नहीं बदलते और कोई असली रिमाइंडर नहीं लगता।</string>
+    <string name="demo_search">उदाहरण खोजें</string>
+    <string name="demo_all">सभी उदाहरण</string>
+    <string name="demo_all_selected">सभी उदाहरण ✓</string>
+    <string name="demo_later">बाद में</string>
+    <string name="demo_later_selected">बाद में ✓</string>
+    <string name="demo_later_empty">यहाँ देखने के लिए किसी उदाहरण को बाद में ले जाएँ।</string>
+    <string name="demo_no_match">इस खोज से कोई उदाहरण नहीं मिला।</string>
+    <string name="demo_move_later">बाद में ले जाएँ</string>
+    <string name="demo_remove_later">बाद की सूची से हटाएँ</string>
+    <string name="demo_try_reminder">अभ्यास रिमाइंडर आज़माएँ</string>
+    <string name="demo_reminder_set">अभ्यास रिमाइंडर चुना गया · कोई अलर्ट नहीं भेजा जाएगा</string>
+    <string name="demo_source_school">उदाहरण · स्कूल</string>
+    <string name="demo_title_school">अनुमति फ़ॉर्म जमा करना है</string>
+    <string name="demo_body_school">कृपया हस्ताक्षर किया हुआ फ़ॉर्म कल लौटाएँ।</string>
+    <string name="demo_source_delivery">उदाहरण · डिलीवरी</string>
+    <string name="demo_title_delivery">पार्सल आने वाला है</string>
+    <string name="demo_body_delivery">आपकी डिलीवरी आज दोपहर आने की उम्मीद है।</string>
+    <string name="demo_source_work">उदाहरण · काम</string>
+    <string name="demo_title_work">मीटिंग की जानकारी</string>
+    <string name="demo_body_work">प्रोजेक्ट मीटिंग दोपहर 3 बजे शुरू होगी।</string>
+</resources>

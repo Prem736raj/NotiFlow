@@ -1,5 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" xmlns:tools="http://schemas.android.com/tools" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <queries>
+        <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent>
+        <intent><action android:name="android.intent.action.DIAL" /></intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission
@@ -13,16 +27,60 @@
         android:name=".NotiFlowApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
         android:fullBackupContent="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.NotiFlow">
+        <activity android:name=".wellbeing.extras.HabitActivity" android:exported="false" android:excludeFromRecents="true" />
+        <!-- Configured VPNs qualify for systemExempted without exact-alarm access:
+             https://developer.android.com/develop/background-work/services/fgs/service-types#system-exempted
+             LocalDnsVpnService checks VpnService.prepare before startForeground. -->
+        <service android:name=".wellbeing.protection.LocalDnsVpnService" android:exported="false" tools:ignore="ForegroundServicePermission"
+            android:foregroundServiceType="systemExempted" android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter><action android:name="android.net.VpnService" /></intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+        </service>
+        <service android:name=".wellbeing.protection.BrowserProtectionService" android:exported="true"
+            android:label="@string/wb_browser_service_name" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/browser_protection_service" />
+        </service>
+        <receiver android:name=".wellbeing.protection.ProtectionAdminReceiver" android:exported="true"
+            android:label="@string/wb_admin_name" android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/protection_device_admin" />
+            <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED" /></intent-filter>
+        </receiver>
+        <activity android:name=".wellbeing.protection.ProtectionBlockedActivity" android:exported="false" android:excludeFromRecents="true" />
+        <service android:name=".wellbeing.reduction.ReductionAccessibilityService"
+            android:exported="true" android:label="@string/wb_limit_service_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/reduction_accessibility_service" />
+        </service>
+        <receiver android:name=".wellbeing.reduction.WellbeingWidgetProvider" android:exported="true" android:label="@string/wb_widget_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/wellbeing_widget_info" />
+        </receiver>
+        <service android:name=".wellbeing.shortvideo.ShortVideoAccessibilityService"
+            android:exported="true" android:label="@string/wb_short_service_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/short_video_accessibility_service" />
+        </service>
+        <service android:name=".wellbeing.shortvideo.LiveCounterService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled live local short-video counters and a stop action while observing supported apps." />
+        </service>
 
+        <service android:name=".wellbeing.capture.PickupService" android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-enabled local screen-on and unlock counting for digital wellbeing; ongoing notification provides a stop action." />
+        </service>
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

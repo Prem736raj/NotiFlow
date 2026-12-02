@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.KeyguardManager
 import android.app.TimePickerDialog
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -14,34 +15,41 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
@@ -50,6 +58,8 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Storage
 import com.premraj.notiflow.service.NotiFlowNotificationListener
 import com.premraj.notiflow.util.DiagnosticsExporter
+import com.premraj.notiflow.util.BackupExporter
+import com.premraj.notiflow.util.PreparedArchive
 import java.text.SimpleDateFormat
 import java.util.Date
 import androidx.compose.material3.AlertDialog
@@ -72,51 +82,104 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import com.premraj.notiflow.util.ArchiveShareException
+import com.premraj.notiflow.util.createAndShareArchive
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.premraj.notiflow.data.AppThemeMode
+import com.premraj.notiflow.R
 import com.premraj.notiflow.data.AutomationAction
+import com.premraj.notiflow.data.AutomationEngine
+import com.premraj.notiflow.data.AutomationRule
 import com.premraj.notiflow.data.MediaSaver
 import com.premraj.notiflow.data.NotificationCategory
+import com.premraj.notiflow.util.NotificationChannels
+import com.premraj.notiflow.util.NotificationPosting
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+private data class RuleMatchPreview(val count: Int, val examples: List<com.premraj.notiflow.data.NotificationItem>)
+
+private fun automationActionLabel(action: AutomationAction): Int = when (action) {
+    AutomationAction.PIN -> R.string.rule_action_pin
+    AutomationAction.HIGH_PRIORITY -> R.string.rule_action_priority
+    AutomationAction.ARCHIVE -> R.string.rule_action_archive
+}
+
+private fun automationActionDescription(action: AutomationAction): Int = when (action) {
+    AutomationAction.PIN -> R.string.rule_action_pin_description
+    AutomationAction.HIGH_PRIORITY -> R.string.rule_action_priority_description
+    AutomationAction.ARCHIVE -> R.string.rule_action_archive_description
+}
+
+private fun archiveErrorMessage(resources: android.content.res.Resources, error: Throwable, exporting: Boolean): String {
+    if (error is CancellationException) throw error
+    val message = when (error) {
+        is BackupExporter.InvalidPasswordException -> R.string.archive_invalid_password
+        is BackupExporter.CorruptArchiveException -> R.string.archive_corrupt
+        is BackupExporter.ArchiveTooLargeException -> R.string.archive_too_large
+        is BackupExporter.WeakPasswordException -> R.string.archive_weak_password
+        else -> if (exporting) R.string.archive_export_failed else R.string.archive_open_failed
+    }
+    return resources.getString(message)
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     viewModel: NotiFlowViewModel,
     listenerEnabled: Boolean,
     onOpenPrivacy: () -> Unit,
     onOpenSavedMedia: () -> Unit,
+    onOpenWellbeing: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val observedApps by viewModel.observedApps.collectAsStateWithLifecycle()
+    val notificationRevision by viewModel.notificationRevision.collectAsStateWithLifecycle()
     val storage by viewModel.storageStats.collectAsStateWithLifecycle()
     val prefVersion by viewModel.preferencesVersion.collectAsStateWithLifecycle()
+    val historyClearStatus by viewModel.historyClearStatus.collectAsStateWithLifecycle()
     val isServiceConnected by NotiFlowNotificationListener.isServiceConnected.collectAsStateWithLifecycle()
-    val lastCapturedTimestamp by NotiFlowNotificationListener.lastCapturedTimestamp.collectAsStateWithLifecycle()
+    val captureHealth by NotiFlowNotificationListener.captureHealth.collectAsStateWithLifecycle()
     val prefs = viewModel.preferences
     val deviceSecure = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
     val scope = rememberCoroutineScope()
 
-    var rebindStatusMessage by remember { mutableStateOf<String?>(null) }
+    var rebindStatusMessage by remember { mutableStateOf<Int?>(null) }
     var exportingDiagnostics by remember { mutableStateOf(false) }
+    var diagnosticsPreview by remember { mutableStateOf<Pair<java.io.File, String>?>(null) }
+    var diagnosticsError by remember { mutableStateOf<String?>(null) }
     var clearConfirm by remember { mutableStateOf(false) }
     var backupDialog by remember { mutableStateOf(false) }
     var backupPassphrase by remember { mutableStateOf("") }
@@ -125,6 +188,7 @@ fun SettingsScreen(
     var restoreDialog by remember { mutableStateOf(false) }
     var restoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var restorePassphrase by remember { mutableStateOf("") }
+    var preparedArchive by remember { mutableStateOf<PreparedArchive?>(null) }
     var restoring by remember { mutableStateOf(false) }
     var restoreError by remember { mutableStateOf<String?>(null) }
     var restoreMessage by remember { mutableStateOf<String?>(null) }
@@ -134,9 +198,10 @@ fun SettingsScreen(
     var ruleAction by remember { mutableStateOf(AutomationAction.HIGH_PRIORITY) }
     var ruleAppMenu by remember { mutableStateOf(false) }
     var mediaPermissionDenied by remember { mutableStateOf(false) }
+    var mediaDisclosure by remember { mutableStateOf(false) }
     var mediaActionConfirmClear by remember { mutableStateOf(false) }
     var mediaActionScanBusy by remember { mutableStateOf(false) }
-    var mediaStatusMessage by remember { mutableStateOf<String?>(null) }
+    var exclusionDialog by remember { mutableStateOf(false) }
 
     val appNames = remember(observedApps) { observedApps.toMap() }
 
@@ -171,6 +236,7 @@ fun SettingsScreen(
             }
             restoreUri = uri
             restorePassphrase = ""
+            preparedArchive = null
             restoreError = null
             restoreDialog = true
         }
@@ -181,18 +247,101 @@ fun SettingsScreen(
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var reminderAlertsEnabled by remember { mutableStateOf(NotificationPosting.canPost(context, NotificationChannels.REMINDERS)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(context, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                postGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                reminderAlertsEnabled = NotificationPosting.canPost(context, NotificationChannels.REMINDERS)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val postPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         postGranted = it
+        reminderAlertsEnabled = NotificationPosting.canPost(context, NotificationChannels.REMINDERS)
     }
 
-    if (clearConfirm) {
+    if (exclusionDialog) {
+        NotificationExclusionDialog(viewModel = viewModel, onDismiss = { exclusionDialog = false })
+    }
+
+    if (clearConfirm || historyClearStatus != HistoryClearStatus.IDLE) {
+        val running = historyClearStatus == HistoryClearStatus.RUNNING
+        val finished = historyClearStatus == HistoryClearStatus.SUCCEEDED || historyClearStatus == HistoryClearStatus.FAILED || historyClearStatus == HistoryClearStatus.ALREADY_RUNNING
+        val dismissClear = { clearConfirm = false; viewModel.dismissHistoryClearStatus() }
         AlertDialog(
-            onDismissRequest = { clearConfirm = false },
-            title = { Text("Delete all notification history?") },
-            text = { Text("This permanently removes NotiFlow's local notification records and derived expense rows. Source apps are not affected.") },
-            confirmButton = { TextButton(onClick = { clearConfirm = false; viewModel.clearHistory() }) { Text("Delete all") } },
-            dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("Cancel") } }
+            onDismissRequest = { if (!running) dismissClear() },
+            title = { Text(stringResource(if (finished) R.string.history_delete_title else R.string.history_delete_confirm_title)) },
+            text = {
+                Text(stringResource(when (historyClearStatus) {
+                    HistoryClearStatus.IDLE -> R.string.history_delete_explanation
+                    HistoryClearStatus.RUNNING -> R.string.history_delete_running
+                    HistoryClearStatus.SUCCEEDED -> R.string.history_delete_succeeded
+                    HistoryClearStatus.FAILED -> R.string.history_delete_failed
+                    HistoryClearStatus.ALREADY_RUNNING -> R.string.history_delete_already_running
+                }), Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()))
+            },
+            confirmButton = {
+                TextButton(onClick = { if (finished) dismissClear() else viewModel.clearHistory() }, enabled = !running) {
+                    Text(stringResource(if (finished) R.string.history_ok else if (running) R.string.history_deleting else R.string.history_delete_all))
+                }
+            },
+            dismissButton = { if (!finished) TextButton(onClick = dismissClear, enabled = !running) { Text(stringResource(R.string.history_cancel)) } }
+        )
+    }
+
+    if (mediaDisclosure) {
+        AlertDialog(
+            onDismissRequest = { mediaDisclosure = false },
+            title = { Text(stringResource(R.string.media_disclosure_title)) },
+            text = {
+                Text(stringResource(R.string.media_disclosure_body),
+                    Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()))
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    mediaDisclosure = false
+                    if (MediaSaver.hasMediaReadAccess(context)) {
+                        mediaPermissionDenied = false
+                        viewModel.setSaveMediaEnabled(true)
+                    } else {
+                        mediaPermissionLauncher.launch(MediaSaver.requestedPermissions())
+                    }
+                }) { Text(stringResource(R.string.media_disclosure_continue)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { mediaDisclosure = false }) { Text(stringResource(R.string.media_disclosure_not_now)) }
+            }
+        )
+    }
+
+    diagnosticsPreview?.let { (file, report) ->
+        AlertDialog(
+            onDismissRequest = { diagnosticsPreview = null },
+            title = { Text(stringResource(R.string.diagnostics_review_title)) },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(stringResource(R.string.diagnostics_review_explanation))
+                    Text(report, style = MaterialTheme.typography.bodySmall)
+                    diagnosticsError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    runCatching { DiagnosticsExporter.shareDiagnostics(context, file) }
+                        .onSuccess { diagnosticsPreview = null }
+                        .onFailure { diagnosticsError = resources.getString(R.string.diagnostics_share_failed) }
+                }) { Text(stringResource(R.string.diagnostics_share)) }
+            },
+            dismissButton = { TextButton(onClick = { diagnosticsPreview = null }) { Text(stringResource(R.string.history_cancel)) } }
         )
     }
 
@@ -204,15 +353,15 @@ fun SettingsScreen(
                 backupPassphrase = ""
                 archiveError = null
             },
-            title = { Text("Protect encrypted archive") },
+            title = { Text(stringResource(R.string.archive_export_title)) },
             text = {
-                Column {
-                    Text("Create a passphrase with at least 12 characters. You will need the same passphrase to decrypt this exported archive.")
+                Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.archive_export_explanation))
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = backupPassphrase,
                         onValueChange = { backupPassphrase = it },
-                        label = { Text("Archive passphrase") },
+                        label = { Text(stringResource(R.string.archive_passphrase)) },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -231,10 +380,10 @@ fun SettingsScreen(
                         archiveCreating = true
                         archiveError = null
                         scope.launch {
-                            runCatching { viewModel.createEncryptedArchiveFile(context, password) }
-                                .onSuccess { backupFile ->
-                                    backupPassphrase = ""
-                                    backupDialog = false
+                            try {
+                                createAndShareArchive(
+                                    create = { viewModel.createEncryptedArchiveFile(context, password) },
+                                    share = { backupFile ->
                                     val uri = FileProvider.getUriForFile(
                                         context,
                                         "${context.packageName}.fileprovider",
@@ -247,18 +396,26 @@ fun SettingsScreen(
                                         clipData = ClipData.newRawUri("NotiFlow Encrypted Archive", uri)
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
-                                    val chooser = Intent.createChooser(sendIntent, "Export Encrypted Archive").apply {
+                                    val chooser = Intent.createChooser(sendIntent, resources.getString(R.string.archive_export_share)).apply {
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(chooser)
-                                }
-                                .onFailure { error ->
-                                    archiveError = error.message ?: "Could not create encrypted archive."
-                                }
-                            archiveCreating = false
+                                    }
+                                )
+                                backupPassphrase = ""
+                                backupDialog = false
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                archiveError = if (error is ArchiveShareException)
+                                    resources.getString(R.string.archive_share_failed)
+                                else archiveErrorMessage(resources, error, exporting = true)
+                            } finally {
+                                archiveCreating = false
+                            }
                         }
                     }
-                ) { Text(if (archiveCreating) "Creating…" else "Create archive") }
+                ) { Text(stringResource(if (archiveCreating) R.string.archive_export_creating else R.string.archive_export_create)) }
             },
             dismissButton = {
                 TextButton(
@@ -268,7 +425,7 @@ fun SettingsScreen(
                         backupPassphrase = ""
                         archiveError = null
                     }
-                ) { Text("Cancel") }
+                ) { Text(stringResource(R.string.history_cancel)) }
             }
         )
     }
@@ -279,21 +436,32 @@ fun SettingsScreen(
                 if (restoring) return@AlertDialog
                 restoreDialog = false
                 restorePassphrase = ""
+                preparedArchive = null
                 restoreError = null
             },
-            title = { Text("Restore encrypted archive") },
+            title = { Text(stringResource(if (preparedArchive == null) R.string.archive_open_title else R.string.archive_review)) },
             text = {
-                Column {
-                    Text("Enter the passphrase used when this archive was exported. Existing history is kept and duplicate notification keys are skipped. Reminder schedules are not recreated.")
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = restorePassphrase,
-                        onValueChange = { restorePassphrase = it },
-                        label = { Text("Archive passphrase") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                Column(modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                    val preview = preparedArchive
+                    if (preview == null) {
+                        Text(stringResource(R.string.archive_open_explanation))
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = restorePassphrase,
+                            onValueChange = { restorePassphrase = it },
+                            label = { Text(stringResource(R.string.archive_passphrase)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        val date = preview.createdAt?.let { SimpleDateFormat.getDateTimeInstance().format(Date(it)) } ?: stringResource(R.string.archive_unknown)
+                        Text(stringResource(R.string.archive_preview, preview.version, date, preview.notificationCount, preview.vipRuleCount, preview.automationRuleCount))
+                        Spacer(Modifier.height(10.dp))
+                        Text(stringResource(R.string.archive_scope))
+                        Spacer(Modifier.height(10.dp))
+                        Text(stringResource(R.string.archive_merge_explanation))
+                    }
                     restoreError?.let {
                         Spacer(Modifier.height(8.dp))
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -302,26 +470,42 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = restorePassphrase.isNotBlank() && !restoring,
+                    enabled = (preparedArchive != null || restorePassphrase.isNotBlank()) && !restoring,
                     onClick = {
-                        val uri = restoreUri ?: return@TextButton
-                        val password = restorePassphrase
+                        val preview = preparedArchive
                         restoring = true
                         restoreError = null
                         scope.launch {
-                            runCatching {
-                                viewModel.restoreEncryptedArchive(context, uri, password)
-                            }.onSuccess { summary ->
-                                restorePassphrase = ""
-                                restoreDialog = false
-                                restoreMessage = "Restored ${summary.notificationsImported} notifications, ${summary.vipRulesImported} VIP rules, and ${summary.automationRulesImported} automation rules."
-                            }.onFailure { error ->
-                                restoreError = error.message ?: "Could not restore this archive."
+                            if (preview == null) {
+                                val uri = restoreUri
+                                if (uri == null) {
+                                    restoreError = resources.getString(R.string.archive_select_first)
+                                } else {
+                                    runCatching { viewModel.prepareEncryptedArchive(context, uri, restorePassphrase) }
+                                        .onSuccess { preparedArchive = it; restorePassphrase = "" }
+                                        .onFailure { restoreError = archiveErrorMessage(resources, it, exporting = false) }
+                                }
+                            } else {
+                                runCatching { viewModel.restorePreparedArchive(preview) }
+                                    .onSuccess { summary ->
+                                        preparedArchive = null
+                                        restoreDialog = false
+                                        restoreMessage = resources.getString(R.string.archive_restore_success, summary.notificationsImported, summary.vipRulesImported, summary.automationRulesImported) +
+                                            if (summary.reminderRecoveryRequested) "\n" + resources.getString(R.string.archive_reminder_retry) else ""
+                                    }
+                                    .onFailure { error ->
+                                        if (error is CancellationException) throw error
+                                        restoreError = if (error is com.premraj.notiflow.data.HistoryClearedDuringRestoreException) {
+                                            resources.getString(R.string.history_restore_conflict)
+                                        } else {
+                                            resources.getString(R.string.history_restore_partial)
+                                        }
+                                    }
                             }
                             restoring = false
                         }
                     }
-                ) { Text(if (restoring) "Restoring…" else "Restore") }
+                ) { Text(stringResource(if (restoring) R.string.archive_wait else if (preparedArchive == null) R.string.archive_review else R.string.archive_restore_entry)) }
             },
             dismissButton = {
                 TextButton(
@@ -329,9 +513,10 @@ fun SettingsScreen(
                     onClick = {
                         restoreDialog = false
                         restorePassphrase = ""
+                        preparedArchive = null
                         restoreError = null
                     }
-                ) { Text("Cancel") }
+                ) { Text(stringResource(R.string.history_cancel)) }
             }
         )
     }
@@ -341,14 +526,13 @@ fun SettingsScreen(
             onDismissRequest = { mediaActionConfirmClear = false },
             title = { Text("Delete all saved media?") },
             text = {
-                Text("This permanently removes every private photo/video copy inside NotiFlow. The originals in WhatsApp's folders are untouched.")
+                Text(stringResource(R.string.media_delete_all_explanation))
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         viewModel.clearSavedMedia()
                         mediaActionConfirmClear = false
-                        mediaStatusMessage = "Saved media deleted."
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) { Text("Delete") }
@@ -360,21 +544,35 @@ fun SettingsScreen(
     }
 
     if (ruleDialog) {
+        val dismissRuleDialog = {
+            ruleDialog = false
+            ruleKeyword = ""
+            rulePackage = null
+            ruleAction = AutomationAction.HIGH_PRIORITY
+            ruleAppMenu = false
+        }
+        val preview by produceState<RuleMatchPreview?>(null, notificationRevision, ruleKeyword, rulePackage) {
+            value = null
+            if (ruleKeyword.isNotBlank()) {
+                delay(200)
+                val (count, examples) = viewModel.previewAutomationRule(ruleKeyword, rulePackage)
+                value = RuleMatchPreview(count, examples)
+            }
+        }
         AlertDialog(
-            onDismissRequest = {
-                ruleDialog = false
-                ruleAppMenu = false
-            },
-            title = { Text("New automation rule") },
+            onDismissRequest = dismissRuleDialog,
+            modifier = Modifier.imePadding(),
+            properties = DialogProperties(decorFitsSystemWindows = false),
+            title = { Text(stringResource(R.string.rule_new)) },
             text = {
-                Column {
-                    Text("Match new notifications by keyword or phrase, optionally limited to one app.")
+                Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.rule_explanation))
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = ruleKeyword,
                         onValueChange = { ruleKeyword = it },
-                        label = { Text("Keyword or phrase") },
-                        placeholder = { Text("e.g. invoice, server down") },
+                        label = { Text(stringResource(R.string.rule_keyword)) },
+                        placeholder = { Text(stringResource(R.string.rule_example)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -384,14 +582,14 @@ fun SettingsScreen(
                             onClick = { ruleAppMenu = true },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(rulePackage?.let { appNames[it] ?: it } ?: "Any app")
+                            Text(rulePackage?.let { appNames[it] ?: it } ?: stringResource(R.string.rule_any_app))
                         }
                         DropdownMenu(
                             expanded = ruleAppMenu,
                             onDismissRequest = { ruleAppMenu = false }
                         ) {
                             DropdownMenuItem(
-                                text = { Text("Any app") },
+                                text = { Text(stringResource(R.string.rule_any_app)) },
                                 onClick = {
                                     rulePackage = null
                                     ruleAppMenu = false
@@ -409,23 +607,45 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text("Action", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.rule_action), style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(AutomationAction.entries) { action ->
                             FilterChip(
                                 selected = ruleAction == action,
                                 onClick = { ruleAction = action },
-                                label = { Text(action.label) }
+                                label = { Text(stringResource(automationActionLabel(action))) }
                             )
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = ruleAction.description + " Rules run on-device and apply to new alerts only. Auto-archive keeps the alert in History and never dismisses the source app's notification.",
+                        text = stringResource(automationActionDescription(ruleAction)) + " " + stringResource(R.string.rule_action_scope),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.rule_precedence),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(stringResource(R.string.rule_preview), style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        when {
+                            ruleKeyword.isBlank() -> stringResource(R.string.rule_preview_enter)
+                            preview == null -> stringResource(R.string.rule_preview_checking)
+                            preview!!.count == 0 -> stringResource(R.string.rule_preview_none)
+                            else -> stringResource(R.string.rule_preview_count, preview!!.count)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    preview?.examples.orEmpty().forEach { item ->
+                        val title = if (prefs.hideSensitivePreviews && com.premraj.notiflow.intelligence.sensitivePreviewKind(item) != null) stringResource(R.string.rule_preview_hidden) else item.displayTitle
+                        Text("• ${item.appName}: $title", style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             },
             confirmButton = {
@@ -433,62 +653,63 @@ fun SettingsScreen(
                     enabled = ruleKeyword.isNotBlank(),
                     onClick = {
                         viewModel.addAutomationRule(ruleKeyword, rulePackage, ruleAction)
-                        ruleDialog = false
-                        ruleKeyword = ""
-                        rulePackage = null
-                        ruleAction = AutomationAction.HIGH_PRIORITY
-                        ruleAppMenu = false
+                        dismissRuleDialog()
                     }
-                ) { Text("Create rule") }
+                ) { Text(stringResource(R.string.rule_create)) }
             },
             dismissButton = {
                 TextButton(
-                    onClick = {
-                        ruleDialog = false
-                        ruleKeyword = ""
-                        rulePackage = null
-                        ruleAction = AutomationAction.HIGH_PRIORITY
-                        ruleAppMenu = false
-                    }
-                ) { Text("Cancel") }
+                    onClick = dismissRuleDialog
+                ) { Text(stringResource(R.string.history_cancel)) }
             }
         )
     }
 
+    val settingsList = rememberLazyListState()
     Scaffold(
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text("Settings", fontWeight = FontWeight.Bold) },
-                navigationIcon = {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.padding(start = 8.dp).size(40.dp)
-                    ) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-                        }
-                    }
-                }
-            )
-        }
+        topBar = { ScreenBar(stringResource(R.string.screen_settings), onBack) }
     ) { padding ->
         LazyColumn(
+            state = settingsList,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Group 1: General & Theme
             item {
-                SettingsGroup(icon = Icons.Outlined.Palette, title = "General & Theme") {
+                ScreenPanel {
+                    Text(stringResource(R.string.settings_shortcuts), style = MaterialTheme.typography.titleMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            R.string.settings_appearance,
+                            R.string.settings_capture_rules,
+                            R.string.settings_privacy_short,
+                            R.string.settings_storage_backups
+                        ).forEachIndexed { index, label ->
+                            androidx.compose.material3.AssistChip(
+                                onClick = { scope.launch { settingsList.scrollToItem(index + 2) } },
+                                label = { Text(stringResource(label)) }
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                DestinationRow(
+                    title = stringResource(R.string.wb_home),
+                    icon = Icons.Outlined.MonitorHeart,
+                    onClick = onOpenWellbeing,
+                    subtitle = stringResource(R.string.settings_wellbeing_detail)
+                )
+            }
+            item {
+                SettingsGroup(icon = Icons.Outlined.Palette, title = stringResource(R.string.settings_appearance_digest)) {
                     Column {
                         Text("Theme mode", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(AppThemeMode.entries) { mode ->
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppThemeMode.entries.forEach { mode ->
                                 FilterChip(
                                     selected = prefs.appThemeMode == mode,
                                     onClick = { viewModel.setAppThemeMode(mode) },
@@ -552,12 +773,15 @@ fun SettingsScreen(
 
             // Group 2: Capture & Focus
             item {
-                SettingsGroup(icon = Icons.Outlined.Notifications, title = "Capture & Focus") {
+                SettingsGroup(icon = Icons.Outlined.Notifications, title = stringResource(R.string.capture_group)) {
                     SettingStatusRow(
-                        title = "Notification capture access",
-                        detail = if (listenerEnabled) "Active · NotiFlow is actively capturing notifications."
-                        else "Off · Alerts cannot be captured until granted in Android settings.",
-                        positive = listenerEnabled,
+                        title = stringResource(R.string.capture_access_title),
+                        detail = when {
+                            !listenerEnabled -> stringResource(R.string.capture_access_off)
+                            !isServiceConnected -> stringResource(R.string.capture_access_disconnected)
+                            else -> stringResource(R.string.capture_access_connected)
+                        },
+                        positive = listenerEnabled && isServiceConnected,
                         actionButton = {
                             if (!listenerEnabled) {
                                 Button(
@@ -568,7 +792,7 @@ fun SettingsScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp)
-                                ) { Text("Grant Notification Access") }
+                                ) { Text(stringResource(R.string.capture_access_grant)) }
                             } else {
                                 OutlinedButton(
                                     onClick = {
@@ -578,23 +802,45 @@ fun SettingsScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp)
-                                ) { Text("Review System Access") }
+                                ) { Text(stringResource(R.string.capture_access_review)) }
                             }
                         }
                     )
 
-                    if (!postGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                    Column {
+                        Text(stringResource(R.string.capture_excluded_count, prefs.excludedPackages().size), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(stringResource(R.string.capture_excluded_explanation), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = { exclusionDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.capture_excluded_manage))
+                        }
+                    }
+
+                    if (!reminderAlertsEnabled) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                         SettingStatusRow(
-                            title = "Background alerts permission",
-                            detail = "Required to deliver reminder alarms and scheduled digests.",
+                            title = stringResource(R.string.capture_reminders_disabled),
+                            detail = if (!postGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                                stringResource(R.string.capture_reminders_permission)
+                            else stringResource(R.string.capture_reminders_channel),
                             positive = false,
                             actionButton = {
                                 OutlinedButton(
-                                    onClick = { postPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                    onClick = {
+                                        if (!postGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            postPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                )
+                                            }
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp)
-                                ) { Text("Allow Alerts Permission") }
+                                ) { Text(stringResource(if (!postGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) R.string.capture_allow_alerts else R.string.capture_open_alert_settings)) }
                             }
                         )
                     }
@@ -677,7 +923,7 @@ fun SettingsScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    Text("Add VIP App")
+                                    Text("Add VIP app")
                                 }
                                 DropdownMenu(
                                     expanded = vipAppMenu,
@@ -707,16 +953,17 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Automation Rules (${rules.size})", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(stringResource(R.string.rule_count, rules.size), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                         }
                         Text(
-                            "Match incoming notifications by keyword to auto-archive, pin, or highlight.",
+                            stringResource(R.string.rule_list_explanation),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (rules.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             rules.forEach { rule ->
+                                val ruleToggleDescription = stringResource(R.string.rule_toggle_description, rule.keyword)
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -726,8 +973,8 @@ fun SettingsScreen(
                                         Text("“${rule.keyword}”", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                                         Text(
                                             listOfNotNull(
-                                                rule.action.label,
-                                                rule.packageName?.let { appNames[it] ?: it } ?: "Any app"
+                                                stringResource(automationActionLabel(rule.action)),
+                                                rule.packageName?.let { appNames[it] ?: it } ?: stringResource(R.string.rule_any_app)
                                             ).joinToString(" · "),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -735,10 +982,11 @@ fun SettingsScreen(
                                     }
                                     Switch(
                                         checked = rule.enabled,
+                                        modifier = Modifier.semantics { contentDescription = ruleToggleDescription },
                                         onCheckedChange = { viewModel.setAutomationRuleEnabled(rule.id, it) }
                                     )
                                     IconButton(onClick = { viewModel.removeAutomationRule(rule.id) }) {
-                                        Icon(Icons.Outlined.Delete, contentDescription = "Delete rule", modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.rule_delete_description, rule.keyword), modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -748,36 +996,119 @@ fun SettingsScreen(
                             onClick = { ruleDialog = true },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp)
-                        ) { Text("Add Automation Rule") }
+                        ) { Text(stringResource(R.string.rule_add)) }
+                    }
+                }
+            }
+
+            // Group 3: Privacy & Security
+            item {
+                SettingsGroup(icon = Icons.Outlined.PrivacyTip, title = stringResource(R.string.privacy_settings_group)) {
+                    SettingSwitch(
+                        title = stringResource(R.string.privacy_settings_copy_title),
+                        subtitle = stringResource(R.string.privacy_settings_copy_description),
+                        checked = prefs.autoCopyOtp,
+                        onChecked = viewModel::setAutoCopyOtp
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                    SettingSwitch(
+                        title = stringResource(R.string.privacy_settings_previews_title),
+                        subtitle = stringResource(R.string.privacy_settings_previews_description),
+                        checked = prefs.hideSensitivePreviews,
+                        onChecked = viewModel::setHideSensitivePreviews
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                    SettingSwitch(
+                        title = stringResource(R.string.privacy_settings_expenses_title),
+                        subtitle = stringResource(R.string.privacy_settings_expenses_description),
+                        checked = prefs.expenseTrackerEnabled,
+                        onChecked = viewModel::setExpenseTrackerEnabled
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                    SettingSwitch(
+                        title = stringResource(R.string.privacy_settings_lock_title),
+                        subtitle = stringResource(if (deviceSecure) R.string.privacy_settings_lock_description else R.string.privacy_settings_lock_unavailable),
+                        checked = prefs.appLockEnabled,
+                        enabled = deviceSecure,
+                        onChecked = viewModel::setAppLockEnabled
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+                    SettingSwitch(
+                        title = stringResource(R.string.privacy_settings_cleanup_title),
+                        subtitle = stringResource(R.string.privacy_settings_cleanup_description),
+                        checked = prefs.autoCleanupEnabled,
+                        onChecked = viewModel::setAutoCleanup
+                    )
+
+                    if (prefs.autoCleanupEnabled) {
+                        Column {
+                            Text(stringResource(R.string.privacy_settings_retention), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Text(stringResource(R.string.privacy_settings_retention_details), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(listOf(7, 30, 90, 180)) { days ->
+                                    FilterChip(
+                                        selected = prefs.retentionDays == days,
+                                        onClick = { viewModel.setRetentionDays(days) },
+                                        label = { Text(stringResource(R.string.privacy_settings_days, days)) }
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { viewModel.runCleanupNow() },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) { Text(stringResource(R.string.privacy_settings_clean_now)) }
+                        }
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
 
+                    OutlinedButton(
+                        onClick = onOpenPrivacy,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Outlined.PrivacyTip, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.privacy_settings_policy))
+                    }
+                }
+            }
+
+            // Group 4: Advanced & Diagnostics
+            item {
+                SettingsGroup(icon = Icons.Outlined.Storage, title = stringResource(R.string.settings_storage_backups)) {
                     // WhatsApp Media Saver
                     Column {
                         val mediaStats = viewModel.savedMediaStats.collectAsStateWithLifecycle().value
                         val vmMediaMessage = viewModel.mediaScanMessage.collectAsStateWithLifecycle().value
+                        val mediaStopping by viewModel.mediaStopping.collectAsStateWithLifecycle()
                         val permissionReady = MediaSaver.hasMediaReadAccess(context)
-                        val statusText = mediaStatusMessage ?: vmMediaMessage ?: run {
-                            when {
-                                prefs.saveMediaEnabled && !permissionReady -> "Media saving is enabled but photo/video permission is revoked."
-                                mediaPermissionDenied -> "Photo/video access was denied. Grant permission in Android settings."
-                                else -> null
-                            }
+                        val statusText = when {
+                            mediaStopping -> stringResource(R.string.media_stopping)
+                            prefs.saveMediaEnabled && !permissionReady -> "Media saving is enabled but photo/video permission is revoked."
+                            mediaPermissionDenied -> "Photo/video access was denied. Grant permission in Android settings."
+                            else -> vmMediaMessage
                         }
 
                         SettingSwitch(
-                            title = "Save WhatsApp Media",
-                            subtitle = "Preserve offline copies of incoming photos and videos in private storage.",
+                            title = stringResource(R.string.media_save_title),
+                            subtitle = stringResource(R.string.media_save_subtitle),
                             checked = prefs.saveMediaEnabled,
+                            enabled = !mediaStopping,
                             onChecked = { requested ->
                                 if (requested) {
-                                    if (permissionReady) {
-                                        mediaPermissionDenied = false
-                                        viewModel.setSaveMediaEnabled(true)
-                                    } else {
-                                        mediaPermissionLauncher.launch(MediaSaver.requestedPermissions())
-                                    }
+                                    mediaDisclosure = true
                                 } else {
                                     viewModel.setSaveMediaEnabled(false)
                                     mediaPermissionDenied = false
@@ -785,7 +1116,7 @@ fun SettingsScreen(
                             }
                         )
 
-                        if (prefs.saveMediaEnabled) {
+                        if (prefs.saveMediaEnabled || mediaStats.first > 0 || statusText != null) {
                             Spacer(Modifier.height(6.dp))
                             SettingStatusRow(
                                 title = "Saved media files",
@@ -804,7 +1135,7 @@ fun SettingsScreen(
                                     }
                                 )
                             }
-                            if (mediaPermissionDenied) {
+                            if (mediaPermissionDenied || (prefs.saveMediaEnabled && !permissionReady)) {
                                 Spacer(Modifier.height(6.dp))
                                 OutlinedButton(
                                     onClick = {
@@ -819,128 +1150,37 @@ fun SettingsScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(12.dp)
-                                ) { Text("Open App Settings") }
+                                ) { Text(stringResource(R.string.media_open_settings)) }
                             }
                             Spacer(Modifier.height(8.dp))
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = { mediaActionScanBusy = true },
-                                    enabled = permissionReady && !mediaActionScanBusy,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) { Text(if (mediaActionScanBusy) "Scanning…" else "Scan Now") }
-
-                                OutlinedButton(
-                                    onClick = onOpenSavedMedia,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) { Text("View Media") }
-                            }
-                            if (mediaStats.first > 0) {
-                                Spacer(Modifier.height(6.dp))
-                                TextButton(
-                                    onClick = { mediaActionConfirmClear = true },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                                ) { Text("Clear All Saved Media") }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Group 3: Privacy & Security
-            item {
-                SettingsGroup(icon = Icons.Outlined.PrivacyTip, title = "Privacy & Security") {
-                    SettingSwitch(
-                        title = "Auto-copy verification codes",
-                        subtitle = "Automatically copy 2FA OTP codes to clipboard upon notification arrival.",
-                        checked = prefs.autoCopyOtp,
-                        onChecked = viewModel::setAutoCopyOtp
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                    SettingSwitch(
-                        title = "Hide sensitive previews",
-                        subtitle = "Mask OTP verification codes and financial account details in alert lists.",
-                        checked = prefs.hideSensitivePreviews,
-                        onChecked = viewModel::setHideSensitivePreviews
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                    SettingSwitch(
-                        title = "Smart Bank & UPI Expense Tracker",
-                        subtitle = "Derive offline expense transaction summaries from bank SMS and UPI notifications.",
-                        checked = prefs.expenseTrackerEnabled,
-                        onChecked = viewModel::setExpenseTrackerEnabled
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                    SettingSwitch(
-                        title = "App lock",
-                        subtitle = if (deviceSecure) "Require your device screen lock or fingerprint when opening NotiFlow."
-                        else "Set up an Android screen lock first to enable app lock.",
-                        checked = prefs.appLockEnabled,
-                        enabled = deviceSecure,
-                        onChecked = viewModel::setAppLockEnabled
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                    SettingSwitch(
-                        title = "Automatic history cleanup",
-                        subtitle = "Remove stale alerts older than retention period while preserving pinned and reminder items.",
-                        checked = prefs.autoCleanupEnabled,
-                        onChecked = viewModel::setAutoCleanup
-                    )
-
-                    if (prefs.autoCleanupEnabled) {
-                        Column {
-                            Text("Retention period", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.height(6.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(listOf(7, 30, 90, 180)) { days ->
-                                    FilterChip(
-                                        selected = prefs.retentionDays == days,
-                                        onClick = { viewModel.setRetentionDays(days) },
-                                        label = { Text("$days days") }
-                                    )
+                                if (prefs.saveMediaEnabled) {
+                                    OutlinedButton(
+                                        onClick = { mediaActionScanBusy = true },
+                                        enabled = permissionReady && !mediaActionScanBusy && !mediaStopping,
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) { Text(if (mediaActionScanBusy) "Scanning…" else "Scan now") }
                                 }
+
                             }
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedButton(
-                                onClick = { viewModel.runCleanupNow() },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) { Text("Clean Stale History Now") }
                         }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(onClick = onOpenSavedMedia, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.media_saved_title))
+                        }
+                        TextButton(
+                            enabled = mediaStats.first > 0,
+                            onClick = { mediaActionConfirmClear = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) { Text(stringResource(R.string.media_clear_all)) }
                     }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-
-                    OutlinedButton(
-                        onClick = onOpenPrivacy,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Outlined.PrivacyTip, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("View Privacy Policy")
-                    }
-                }
-            }
-
-            // Group 4: Advanced & Diagnostics
-            item {
-                SettingsGroup(icon = Icons.Outlined.Storage, title = "Advanced & Diagnostics") {
+                    HorizontalDivider()
                     SettingStatusRow(
-                        title = "Encrypted Local Storage",
+                        title = "Local App Storage",
                         detail = "${storage.first} notifications stored · ${formatBytes(storage.second)}",
                         positive = storage.first > 0
                     )
@@ -955,13 +1195,13 @@ fun SettingsScreen(
                             onClick = { backupDialog = true },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
-                        ) { Text("Export Backup") }
+                        ) { Text(stringResource(R.string.archive_export_entry)) }
 
                         OutlinedButton(
                             onClick = { restoreLauncher.launch(arrayOf("*/*")) },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
-                        ) { Text("Restore") }
+                        ) { Text(stringResource(R.string.archive_restore_entry)) }
                     }
 
                     restoreMessage?.let {
@@ -973,25 +1213,40 @@ fun SettingsScreen(
 
                     // Service connection & diagnostics
                     val connectionText = when {
-                        !listenerEnabled -> "Permission Revoked"
-                        isServiceConnected -> "Connected & Active"
-                        else -> "Disconnected (Standby)"
+                        !listenerEnabled -> stringResource(R.string.capture_status_revoked)
+                        isServiceConnected && captureHealth.latestProcessingFailed -> stringResource(R.string.capture_processing_attention)
+                        isServiceConnected -> stringResource(R.string.capture_status_connected)
+                        else -> stringResource(R.string.capture_status_disconnected)
                     }
-                    val connectionPositive = listenerEnabled && isServiceConnected
+                    val connectionPositive = listenerEnabled && isServiceConnected && !captureHealth.latestProcessingFailed
                     SettingStatusRow(
-                        title = "Listener service status",
+                        title = stringResource(R.string.capture_service_status),
                         detail = connectionText,
                         positive = connectionPositive
                     )
 
-                    val lastCapturedText = remember(lastCapturedTimestamp) {
-                        formatCapturedTimestamp(lastCapturedTimestamp)
+                    val lastCapturedText = if (captureHealth.lastCapturedAt <= 0L) {
+                        stringResource(R.string.capture_never_recorded)
+                    } else {
+                        java.text.DateFormat.getDateTimeInstance().format(Date(captureHealth.lastCapturedAt))
                     }
                     Text(
-                        "Last notification: $lastCapturedText",
+                        stringResource(R.string.capture_last_notification, lastCapturedText),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (captureHealth.lastIssueAt > 0L) {
+                        Text(
+                            stringResource(R.string.capture_last_issue,
+                                java.text.DateFormat.getDateTimeInstance().format(Date(captureHealth.lastIssueAt))),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (captureHealth.latestProcessingFailed) {
+                        Text(stringResource(R.string.capture_processing_warning),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1001,9 +1256,9 @@ fun SettingsScreen(
                             onClick = {
                                 val rebindRequested = NotiFlowNotificationListener.requestRebindSafely(context)
                                 rebindStatusMessage = if (rebindRequested) {
-                                    "Service rebind requested."
+                                    R.string.capture_reconnect_requested
                                 } else {
-                                    "Rebind throttled (cooldown active). Toggle notification access if issues persist."
+                                    R.string.capture_reconnect_failed
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -1011,16 +1266,21 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Reconnect")
+                            Text(stringResource(R.string.capture_reconnect))
                         }
 
                         OutlinedButton(
                             onClick = {
                                 exportingDiagnostics = true
+                                diagnosticsError = null
                                 scope.launch {
                                     runCatching {
                                         val file = DiagnosticsExporter.exportDiagnosticsToFile(context)
-                                        DiagnosticsExporter.shareDiagnostics(context, file)
+                                        val report = withContext(Dispatchers.IO) { file.readText(Charsets.UTF_8) }
+                                        diagnosticsPreview = file to report
+                                    }.onFailure {
+                                        if (it is CancellationException) throw it
+                                        diagnosticsError = resources.getString(R.string.diagnostics_prepare_failed)
                                     }
                                     exportingDiagnostics = false
                                 }
@@ -1031,16 +1291,20 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(if (exportingDiagnostics) "Exporting…" else "Diagnostics")
+                            Text(stringResource(if (exportingDiagnostics) R.string.diagnostics_preparing else R.string.diagnostics_entry))
                         }
                     }
 
                     rebindStatusMessage?.let { msg ->
-                        Text(msg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(msg), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+
+                    diagnosticsError?.let { message ->
+                        Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     }
 
                     Text(
-                        "Diagnostics contain 0% PII. Strictly on-device service health & metadata for troubleshooting.",
+                        stringResource(R.string.diagnostics_privacy_notice),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline
                     )
@@ -1085,7 +1349,7 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Delete all NotiFlow history")
+                        Text(stringResource(R.string.history_delete_button))
                     }
                 }
             }
@@ -1122,7 +1386,7 @@ private fun SettingsGroup(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer
+                containerColor = MaterialTheme.colorScheme.surface
             ),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         ) {
@@ -1193,7 +1457,7 @@ private fun SettingStatusRow(
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             MetaPill(
-                text = if (positive) "Ready" else "Needs attention",
+                text = stringResource(if (positive) R.string.capture_status_ready else R.string.capture_status_attention),
                 emphasized = positive,
                 isWarning = !positive
             )
@@ -1216,9 +1480,4 @@ private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024 -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024))
     bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> "$bytes B"
-}
-
-private fun formatCapturedTimestamp(timestamp: Long): String {
-    if (timestamp <= 0L) return "No notifications captured in this session yet"
-    return SimpleDateFormat("MMM d, yyyy h:mm:ss a", Locale.US).format(Date(timestamp))
 }

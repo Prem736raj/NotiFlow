@@ -1,0 +1,11 @@
+<resources>
+    <string name="diagnostics_review_title">Review diagnostic report</string>
+    <string name="diagnostics_review_explanation">This report includes your device model, Android version, app settings, capture time and local usage counts. Notification content is excluded. The report itself is in English.</string>
+    <string name="diagnostics_share">Share report</string>
+    <string name="diagnostics_share_failed">Could not open the sharing menu. Please try again.</string>
+    <string name="diagnostics_prepare_failed">Could not prepare the diagnostic report. Please try again.</string>
+    <string name="diagnostics_preparing">Preparing…</string>
+    <string name="diagnostics_entry">Diagnostics</string>
+    <string name="diagnostics_privacy_notice">Diagnostics omit notification text, senders, OTPs and transactions, but include device and usage metadata. Share only with someone you trust.</string>
+    <string name="diagnostics_chooser_title">Share diagnostic report</string>
+</resources>

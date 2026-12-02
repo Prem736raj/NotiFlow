@@ -1,0 +1,19 @@
+<resources>
+    <string name="reminder_requested_time">Reminder requested for %1$s</string>
+    <string name="reminder_timing_explanation">Reminders are approximate and Android may delay them. Android alerts must be enabled to receive a notification; review due items in Later.</string>
+    <string name="reminder_requested_feedback">Reminder requested. Android may delay delivery.</string>
+    <string name="reminder_bulk_requested_feedback">Reminders requested for one hour from now. Android may delay delivery.</string>
+    <string name="reminder_notification_title">NotiFlow reminder</string>
+    <string name="reminder_public_text">Open NotiFlow to view reminder details</string>
+    <string name="reminder_source_title">Reminder · %1$s</string>
+    <string name="reminder_sensitive_text">Open NotiFlow to view this sensitive reminder</string>
+    <string name="reminder_sensitive_expanded">Sensitive notification content is hidden.</string>
+    <string name="reminder_no_preview">No preview available</string>
+    <string name="later_group_due">Due or overdue</string>
+    <string name="later_group_upcoming">Upcoming reminders</string>
+    <string name="later_group_unscheduled">No reminder set</string>
+    <string name="bulk_done_feedback">Marked %1$d as Done</string>
+    <string name="bulk_archive_feedback">Archived %1$d notifications</string>
+    <string name="bulk_reminder_recovery">Reminders were saved, but scheduling needs another attempt. NotiFlow will retry; review them in Later.</string>
+    <string name="bulk_action_failure">The action could not finish. Some items or reminders may already have changed; review them before retrying.</string>
+</resources>

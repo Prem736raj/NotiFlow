@@ -28,7 +28,10 @@ object SearchInterpreter {
             "yesterday" in normalized -> {
                 val c = startOfDay(now)
                 until = c
-                from = c - 86_400_000L
+                from = Calendar.getInstance().apply {
+                    timeInMillis = c
+                    add(Calendar.DAY_OF_MONTH, -1)
+                }.timeInMillis
             }
             "today" in normalized -> from = startOfDay(now)
             "last week" in normalized -> from = now - 7 * 86_400_000L

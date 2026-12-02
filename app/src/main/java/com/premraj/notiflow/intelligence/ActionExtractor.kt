@@ -2,6 +2,7 @@ package com.premraj.notiflow.intelligence
 
 import com.premraj.notiflow.data.NotificationCategory
 import com.premraj.notiflow.data.NotificationItem
+import java.net.URI
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -18,7 +19,7 @@ sealed interface SmartAction {
 }
 
 object ActionExtractor {
-    private val urlRegex = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE)
+    private val urlRegex = Regex("""https?://[^\s<>"'\[\]{}]+""", RegexOption.IGNORE_CASE)
     private val phoneRegex = Regex("(?<!\\d)(\\+?91[- ]?)?([6-9]\\d{9})(?!\\d)")
     private val phoneContext = Regex("(?i)\\b(?:call|phone|mobile|contact|telephone|tel|reach|whatsapp)\\b")
     private val trackingContext = Regex("(?i)\\b(?:order|tracking|shipment|awb|consignment|reference|invoice)\\b")
@@ -28,6 +29,7 @@ object ActionExtractor {
     private val addressNumberHint = Regex("(?i)\\b(?:plot|house|flat|shop|sector|block|phase)\\s*[-#:]*\\s*[A-Za-z0-9-]+\\b|\\b\\d{1,4}\\s+[A-Za-z][A-Za-z .'-]{1,30}\\s+(?:road|rd\\.?|street|st\\.?|avenue|lane)\\b")
     private val postalCodeHint = Regex("(?<!\\d)\\d{6}(?!\\d)")
     private val dateFormats = listOf("dd/MM/yyyy", "dd-MM-yyyy", "yyyy-MM-dd", "dd MMM yyyy", "MMM dd, yyyy")
+    private val dateCandidateRegex = Regex("\\b(?:\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2} [A-Za-z]{3,9} \\d{4}|[A-Za-z]{3,9} \\d{1,2}, \\d{4})\\b")
     private val time12Regex = Regex("(?i)\\b(?:at\\s*)?(1[0-2]|0?[1-9])(?::([0-5]\\d))?\\s*(am|pm)\\b")
     private val time24Regex = Regex("(?i)\\b(?:at\\s*)?([01]?\\d|2[0-3]):([0-5]\\d)\\b")
 
@@ -120,7 +122,7 @@ object ActionExtractor {
 
         val actions = mutableListOf<SmartAction>()
 
-        urlRegex.find(text)?.value?.trimEnd('.', ',', ')')?.let { actions += SmartAction.OpenUrl(it) }
+        extractWebLink(text)?.let { actions += it }
         extractPhone(text)?.let { actions += SmartAction.Call(it) }
 
         val code = extractOtpCode(text)
@@ -139,18 +141,33 @@ object ActionExtractor {
     }
 
     private fun parseDate(text: String): Long? {
-        val candidates = Regex("\\b(?:\\d{1,2}[/-]\\d{1,2}[/-]\\d{4}|\\d{4}-\\d{1,2}-\\d{1,2}|\\d{1,2} [A-Za-z]{3,9} \\d{4}|[A-Za-z]{3,9} \\d{1,2}, \\d{4})\\b")
-            .findAll(text).map { it.value }.toList()
-        for (candidate in candidates) {
+        // Tracking links often contain dates as path segments. They are not event dates.
+        val linkRanges = urlRegex.findAll(text).map { it.range }.toList()
+        for (match in dateCandidateRegex.findAll(text)) {
+            if (linkRanges.any { match.range.first in it }) continue
             for (format in dateFormats) {
                 val parsed = runCatching {
-                    SimpleDateFormat(format, Locale.ENGLISH).apply { isLenient = false }.parse(candidate)
+                    val parser = SimpleDateFormat(format, Locale.ENGLISH).apply { isLenient = false }
+                    val position = java.text.ParsePosition(0)
+                    parser.parse(match.value, position)?.takeIf { position.index == match.value.length }
                 }.getOrNull()
-                if (parsed != null) return applyTime(parsed.time, text)
+                if (parsed != null) return applyTime(parsed.time, text, match.range)
             }
         }
         return null
     }
+
+    /** Notification text is untrusted. Offer only well-formed web URLs without deceptive user-info. */
+    private fun extractWebLink(text: String): SmartAction.OpenUrl? =
+        urlRegex.findAll(text).firstNotNullOfOrNull { match ->
+            val url = match.value.trimEnd('.', ',', ')', ';', '!', '?', ':')
+            if (url.length > 2048) return@firstNotNullOfOrNull null
+            val parsed = runCatching { URI(url) }.getOrNull() ?: return@firstNotNullOfOrNull null
+            if (parsed.scheme?.lowercase(Locale.ROOT) !in setOf("https", "http") ||
+                parsed.host.isNullOrBlank() || parsed.rawUserInfo != null
+            ) return@firstNotNullOfOrNull null
+            SmartAction.OpenUrl(url)
+        }
 
     private fun extractPhone(text: String): String? {
         return phoneRegex.findAll(text).firstNotNullOfOrNull { match ->
@@ -179,9 +196,14 @@ object ActionExtractor {
             (weakCount >= 2 && (hasNumber || hasPostalCode))
     }
 
-    private fun applyTime(dateMillis: Long, text: String): Long {
+    private fun applyTime(dateMillis: Long, text: String, dateRange: IntRange): Long {
         val calendar = Calendar.getInstance().apply { timeInMillis = dateMillis }
-        time12Regex.find(text)?.let { match ->
+        // Only an adjacent time belongs to this date. A different timestamp in
+        // the notification (support hours, a tracking URL, etc.) must not be used.
+        val afterDate = text.substring(dateRange.last + 1)
+            .take(32).substringBefore('\n').substringBefore(';').substringBefore('.')
+            .trimStart { it.isWhitespace() || it == ',' || it == '-' || it == '–' }
+        time12Regex.find(afterDate)?.takeIf { it.range.first == 0 }?.let { match ->
             var hour = match.groupValues[1].toInt()
             val minute = match.groupValues[2].toIntOrNull() ?: 0
             val meridiem = match.groupValues[3].lowercase(Locale.ENGLISH)
@@ -194,7 +216,7 @@ object ActionExtractor {
             return calendar.timeInMillis
         }
 
-        time24Regex.find(text)?.let { match ->
+        time24Regex.find(afterDate)?.takeIf { it.range.first == 0 }?.let { match ->
             calendar.set(Calendar.HOUR_OF_DAY, match.groupValues[1].toInt())
             calendar.set(Calendar.MINUTE, match.groupValues[2].toInt())
             calendar.set(Calendar.SECOND, 0)

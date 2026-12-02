@@ -39,7 +39,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:text="Tap to open NotiFlow"
-        android:textColor="#B3FFFFFF"
+        android:textColor="#FFBFC6FF"
         android:textSize="12sp" />
 
 </LinearLayout>

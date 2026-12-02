@@ -1,0 +1,26 @@
+<resources>
+    <string name="history_delete_title">Delete history</string>
+    <string name="history_delete_confirm_title">Delete all notification history?</string>
+    <string name="history_delete_explanation">This permanently removes NotiFlow\'s local notification records and derived expense rows, and cancels their reminders. Capture remains enabled, so new notifications may appear afterward. Saved media and source apps are not affected.</string>
+    <string name="history_delete_running">Deleting history…</string>
+    <string name="history_delete_succeeded">History deleted. New notifications can still be captured.</string>
+    <string name="history_delete_failed">Could not complete deletion. Some data or reminders may have already been removed; please try again.</string>
+    <string name="history_delete_already_running">A previous history deletion is still in progress. Wait for it to finish, then check your history and try again if needed.</string>
+    <string name="history_delete_button">Delete all NotiFlow history</string>
+    <string name="history_delete_all">Delete all</string>
+    <string name="history_deleting">Deleting…</string>
+    <string name="history_ok">OK</string>
+    <string name="history_cancel">Cancel</string>
+    <string name="history_restore_conflict">History deletion is in progress or started before this restore. Wait for it to finish, then try again if you still want to restore the archive.</string>
+    <string name="history_restore_partial">Restore did not finish. Some items or rules may already have been imported; review your inbox and retry.</string>
+    <string name="history_selected_title">Delete %1$d saved notifications?</string>
+    <string name="history_selected_explanation">This permanently removes the selected entries and their linked expense records from NotiFlow and cancels their reminders. Source apps and their notifications are unaffected. This cannot be undone.</string>
+    <string name="history_selected_failure">Deletion could not be completed. Some entries or reminders may already have been removed. Close this dialog and check history before retrying.</string>
+    <string name="history_selected_delete">Delete from NotiFlow</string>
+    <string name="history_selected_deleted">Deleted %1$d saved notifications</string>
+    <string name="history_single_title">Delete from NotiFlow history?</string>
+    <string name="history_single_explanation">This permanently removes this saved entry and any linked expense record from NotiFlow and cancels its reminder. The source app and its notifications are unaffected. This cannot be undone.</string>
+    <string name="history_single_action">Delete from NotiFlow</string>
+    <string name="history_single_failure">Deletion could not be completed. This entry or its reminder may already have been removed. Check history before trying again.</string>
+    <string name="history_check_history">Check history</string>
+</resources>

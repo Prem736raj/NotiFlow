@@ -10,14 +10,13 @@ import android.widget.RemoteViews
 import com.premraj.notiflow.MainActivity
 import com.premraj.notiflow.R
 import com.premraj.notiflow.appGraph
-import com.premraj.notiflow.data.NotificationItem
-import com.premraj.notiflow.data.NotificationPriority
-import com.premraj.notiflow.data.NotificationState
-import com.premraj.notiflow.intelligence.LocalIntelligence
+import com.premraj.notiflow.data.readNotificationData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class NotiFlowWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(
@@ -29,8 +28,7 @@ class NotiFlowWidgetProvider : AppWidgetProvider() {
         val appContext = context.applicationContext
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val items = appContext.appGraph.store.allItems()
-                NotificationWidget.update(appContext, items)
+                NotificationWidget.update(appContext)
             } finally {
                 pendingResult.finish()
             }
@@ -39,29 +37,27 @@ class NotiFlowWidgetProvider : AppWidgetProvider() {
 }
 
 object NotificationWidget {
-    fun update(context: Context, notifications: List<NotificationItem>) {
-        val manager = AppWidgetManager.getInstance(context) ?: return
+    private val updateMutex = Mutex()
+
+    suspend fun update(context: Context) = updateMutex.withLock {
+        val manager = AppWidgetManager.getInstance(context) ?: return@withLock
         val component = ComponentName(context, NotiFlowWidgetProvider::class.java)
         val ids = manager.getAppWidgetIds(component)
-        if (ids.isEmpty()) return
+        if (ids.isEmpty()) return@withLock
 
-        val pending = notifications.filter {
-            it.state == NotificationState.ACTIVE &&
-                (it.isActiveOnSystem || it.pinned) &&
-                (LocalIntelligence.effectivePriority(it) != NotificationPriority.LOW || it.pinned)
-        }
-        val high = pending.count { LocalIntelligence.effectivePriority(it) == NotificationPriority.HIGH }
-        val later = notifications.count { it.state == NotificationState.LATER }
+        val (pending, high, later) = readNotificationData("Load inbox widget counts") {
+            context.appGraph.store.widgetCounts()
+        }.getOrNull() ?: return@withLock
 
         val summary = when {
-            pending.isEmpty() && later == 0 -> "Inbox clear"
-            pending.isEmpty() -> "$later waiting for later"
-            later == 0 -> "${pending.size} ${if (pending.size == 1) "alert" else "alerts"} waiting"
-            else -> "${pending.size} waiting · $later later"
+            pending == 0 && later == 0 -> "Inbox clear"
+            pending == 0 -> "$later waiting for later"
+            later == 0 -> "$pending ${if (pending == 1) "alert" else "alerts"} waiting"
+            else -> "$pending waiting · $later later"
         }
         val meta = when {
             high > 0 -> "$high important · Tap to review"
-            pending.isNotEmpty() -> "Tap to triage"
+            pending > 0 -> "Tap to triage"
             else -> "Tap to open NotiFlow"
         }
 

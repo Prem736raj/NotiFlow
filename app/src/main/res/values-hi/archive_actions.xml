@@ -1,0 +1,28 @@
+<resources>
+    <string name="archive_export_entry">बैकअप निर्यात करें</string>
+    <string name="archive_restore_entry">बहाल करें</string>
+    <string name="archive_export_title">एन्क्रिप्टेड आर्काइव सुरक्षित करें</string>
+    <string name="archive_export_explanation">कम से कम 12 अक्षरों का पासफ़्रेज़ बनाएँ। निर्यात किए गए इस आर्काइव को खोलने के लिए यही पासफ़्रेज़ चाहिए होगा।</string>
+    <string name="archive_passphrase">आर्काइव पासफ़्रेज़</string>
+    <string name="archive_export_share">एन्क्रिप्टेड आर्काइव निर्यात करें</string>
+    <string name="archive_export_creating">बनाया जा रहा है…</string>
+    <string name="archive_export_create">आर्काइव बनाएँ</string>
+    <string name="archive_open_title">एन्क्रिप्टेड आर्काइव खोलें</string>
+    <string name="archive_review">आर्काइव जाँचें</string>
+    <string name="archive_open_explanation">इस आर्काइव को निर्यात करते समय इस्तेमाल किया गया पासफ़्रेज़ डालें। गलत पासफ़्रेज़ से आपके डेटा में बदलाव नहीं होगा।</string>
+    <string name="archive_unknown">अज्ञात</string>
+    <string name="archive_preview">NotiFlow एन्क्रिप्टेड आर्काइव · संस्करण %1$d\nबनाया गया: %2$s\nसूचनाएँ: %3$d\nVIP नियम: %4$d\nऑटोमेशन नियम: %5$d</string>
+    <string name="archive_scope">इसमें सूचना रिकॉर्ड, VIP नियम और ऑटोमेशन नियम शामिल हैं। सहेजा गया मीडिया, खर्च रिकॉर्ड, वेलबीइंग डेटा और अन्य सेटिंग शामिल नहीं हैं।</string>
+    <string name="archive_merge_explanation">एक जैसी कुंजी वाली मौजूदा सूचनाएँ और एक जैसी ID वाले ऑटोमेशन नियम रखे जाते हैं। नए ऑटोमेशन नियम अपनी सहेजी हुई चालू या बंद स्थिति बनाए रखते हैं और भविष्य की सूचनाओं को प्रभावित कर सकते हैं। समय बीत चुका होने पर लंबित रिमाइंडर जल्द आ सकते हैं।</string>
+    <string name="archive_select_first">पहले आर्काइव चुनें।</string>
+    <string name="archive_invalid_password">पासफ़्रेज़ गलत है या आर्काइव क्षतिग्रस्त है।</string>
+    <string name="archive_corrupt">यह आर्काइव अमान्य या क्षतिग्रस्त है और खोला नहीं जा सका।</string>
+    <string name="archive_too_large">आर्काइव 32 MiB की सीमा से बड़ा है। छोटा आर्काइव बनाने के लिए सहेजा इतिहास कम करें।</string>
+    <string name="archive_weak_password">पासफ़्रेज़ बहुत छोटा या खाली है।</string>
+    <string name="archive_open_failed">यह आर्काइव नहीं खुल सका। फ़ाइल जाँचें और फिर कोशिश करें।</string>
+    <string name="archive_export_failed">एन्क्रिप्टेड आर्काइव नहीं बन सका। कृपया फिर कोशिश करें।</string>
+    <string name="archive_share_failed">एन्क्रिप्टेड आर्काइव बन गया, लेकिन Android शेयर शीट नहीं खोल सका। कृपया फिर कोशिश करें।</string>
+    <string name="archive_restore_success">%1$d सूचनाएँ, %2$d VIP नियम और %3$d ऑटोमेशन नियम बहाल किए गए।</string>
+    <string name="archive_reminder_retry"> रिमाइंडर का समय निर्धारित होना जाँचा नहीं जा सका। NotiFlow चालू रहने पर फिर कोशिश करेगा; बाद में वाले रिमाइंडर जाँचें।</string>
+    <string name="archive_wait">कृपया प्रतीक्षा करें…</string>
+</resources>

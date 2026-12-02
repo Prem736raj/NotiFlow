@@ -12,10 +12,9 @@ import com.premraj.notiflow.MainActivity
 import com.premraj.notiflow.R
 import com.premraj.notiflow.appGraph
 import com.premraj.notiflow.data.MetricsTracker
-import com.premraj.notiflow.data.NotificationCategory
-import com.premraj.notiflow.data.NotificationState
 import com.premraj.notiflow.util.NotificationChannels
 import com.premraj.notiflow.util.NotificationPosting
+import kotlin.coroutines.cancellation.CancellationException
 
 class ReminderWorker(
     appContext: Context,
@@ -24,63 +23,66 @@ class ReminderWorker(
     override suspend fun doWork(): Result {
         val id = inputData.getLong(KEY_NOTIFICATION_ID, -1L)
         if (id <= 0) return Result.failure()
-        val item = applicationContext.appGraph.store.get(id) ?: return Result.success()
-        if (item.state != NotificationState.LATER) return Result.success()
-
-        val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
-            putExtra(MainActivity.EXTRA_OPEN_NOTIFICATION_ID, id)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pendingIntent = PendingIntent.getActivity(
-            applicationContext,
-            NotificationPosting.safeNotificationId(id, 20_000),
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val isSensitive = item.category in setOf(
-            NotificationCategory.OTP,
-            NotificationCategory.PAYMENT
-        )
-        val hideContent = applicationContext.appGraph.preferences.hideSensitivePreviews && isSensitive
-
-        val publicVersion = NotificationCompat.Builder(applicationContext, NotificationChannels.REMINDERS)
-            .setSmallIcon(R.drawable.ic_notiflow)
-            .setContentTitle("NotiFlow reminder")
-            .setContentText("Open NotiFlow to view reminder details")
-            .build()
-
-        val notification = NotificationCompat.Builder(applicationContext, NotificationChannels.REMINDERS)
-            .setSmallIcon(R.drawable.ic_notiflow)
-            .setContentTitle(if (hideContent) "NotiFlow reminder" else "Reminder · ${item.appName}")
-            .setContentText(if (hideContent) "Open NotiFlow to view this sensitive reminder" else item.displayTitle)
-            .setStyle(
-                NotificationCompat.BigTextStyle().bigText(
-                    if (hideContent) "Sensitive notification content is hidden." else item.displayBody
-                )
-            )
-            .setContentIntent(pendingIntent)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(publicVersion)
-            .build()
-
+        val scheduledAt = inputData.getLong(KEY_REMINDER_AT, -1L)
         if (!NotificationPosting.canPost(applicationContext, NotificationChannels.REMINDERS)) {
-            // The due time has passed. Do not leave the item stranded in Later forever
-            // when Android or the user has disabled this delivery channel.
-            applicationContext.appGraph.store.setState(id, NotificationState.ACTIVE)
+            // Keep the due reminder in Later with its original time. Home shows
+            // overdue reminders so they remain actionable when alerts are blocked.
             return Result.success()
         }
 
         val notificationId = NotificationPosting.safeNotificationId(id, 10_000)
         return runCatching {
-            postNotification(notificationId, notification)
-            applicationContext.appGraph.store.setState(id, NotificationState.ACTIVE)
-            MetricsTracker.recordEvent(applicationContext, MetricsTracker.EVENT_REMINDER_DELIVERED)
+            val delivered = applicationContext.appGraph.store.deliverReminderIfCurrent(
+                id, scheduledAt.takeIf { it > 0 }
+            ) { item ->
+                val openIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_OPEN_NOTIFICATION_ID, id)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val pendingIntent = PendingIntent.getActivity(
+                    applicationContext,
+                    NotificationPosting.safeNotificationId(id, 20_000),
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val content = reminderContent(item, applicationContext.appGraph.preferences.hideSensitivePreviews)
+
+                val publicVersion = NotificationCompat.Builder(applicationContext, NotificationChannels.REMINDERS)
+                    .setSmallIcon(R.drawable.ic_notiflow)
+                    .setContentTitle(applicationContext.getString(R.string.reminder_notification_title))
+                    .setContentText(applicationContext.getString(R.string.reminder_public_text))
+                    .build()
+
+                val notification = NotificationCompat.Builder(applicationContext, NotificationChannels.REMINDERS)
+                    .setSmallIcon(R.drawable.ic_notiflow)
+                    .setContentTitle(content?.let { applicationContext.getString(R.string.reminder_source_title, it.source) }
+                        ?: applicationContext.getString(R.string.reminder_notification_title))
+                    .setContentText(content?.title ?: applicationContext.getString(R.string.reminder_sensitive_text))
+                    .setStyle(
+                        NotificationCompat.BigTextStyle().bigText(
+                            if (content == null) applicationContext.getString(R.string.reminder_sensitive_expanded)
+                            else content.body ?: applicationContext.getString(R.string.reminder_no_preview)
+                        )
+                    )
+                    .setContentIntent(pendingIntent)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                    .setPublicVersion(publicVersion)
+                    .build()
+
+                postNotification(notificationId, notification)
+            }
+            if (delivered) {
+                MetricsTracker.recordEvent(applicationContext, MetricsTracker.EVENT_REMINDER_DELIVERED)
+            }
         }.fold(
             onSuccess = { Result.success() },
-            onFailure = { Result.retry() }
+            onFailure = { error ->
+                if (error is CancellationException) throw error
+                Result.retry()
+            }
         )
     }
 
@@ -91,5 +93,6 @@ class ReminderWorker(
 
     companion object {
         const val KEY_NOTIFICATION_ID = "notification_id"
+        const val KEY_REMINDER_AT = "reminder_at"
     }
 }

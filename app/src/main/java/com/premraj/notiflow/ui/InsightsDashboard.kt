@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,25 +49,35 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.premraj.notiflow.data.InsightsTimeRange
-import com.premraj.notiflow.data.NotificationInsights
-import com.premraj.notiflow.data.NotificationItem
-import com.premraj.notiflow.data.NotificationPriority
-import com.premraj.notiflow.data.NotificationState
-import com.premraj.notiflow.intelligence.LocalIntelligence
+import com.premraj.notiflow.data.InsightsSnapshot
+import com.premraj.notiflow.data.readNotificationData
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InsightsDashboard(
-    notifications: List<NotificationItem>,
-    onGetInsights: (InsightsTimeRange) -> NotificationInsights,
+    notificationRevision: Long,
+    onGetInsights: suspend (InsightsTimeRange) -> InsightsSnapshot,
     onToggleQuietPackage: (String, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var selectedRange by remember { mutableStateOf(InsightsTimeRange.TODAY) }
+    var retry by remember { mutableStateOf(0) }
 
-    val insights: NotificationInsights = remember(notifications, selectedRange) {
-        onGetInsights(selectedRange)
+    val result by produceState<Result<InsightsSnapshot>?>(
+        initialValue = null,
+        key1 = notificationRevision,
+        key2 = selectedRange,
+        key3 = retry
+    ) {
+        value = readNotificationData("Load notification insights") { onGetInsights(selectedRange) }
     }
+
+    if (result?.isFailure == true) {
+        NotificationLoadError(modifier.padding(16.dp)) { retry++ }
+        return
+    }
+    val snapshot = result?.getOrNull()
+    val insights = snapshot?.insights ?: com.premraj.notiflow.intelligence.InsightsAnalyzer.computeInsights(emptyList(), selectedRange)
 
     Column(
         modifier = modifier
@@ -84,23 +95,11 @@ fun InsightsDashboard(
             }
         }
 
-        val importantWaiting = remember(notifications) {
-            notifications.count {
-                it.state == NotificationState.ACTIVE &&
-                    (LocalIntelligence.effectivePriority(it) == NotificationPriority.HIGH || it.pinned)
-            }
-        }
-
-        val remindersWaiting = remember(notifications) {
-            notifications.count { it.state == NotificationState.LATER }
-        }
-
+        val importantWaiting = snapshot?.importantWaiting ?: 0
+        val remindersWaiting = snapshot?.remindersWaiting ?: 0
         var quietedAppPackage by remember { mutableStateOf<String?>(null) }
-        val topDistraction = remember(insights.appDistributions, notifications) {
-            insights.appDistributions.firstOrNull()?.let { (appName, count) ->
-                val pkg = notifications.firstOrNull { it.appName == appName }?.packageName
-                Triple(appName, count, pkg)
-            }
+        val topDistraction = insights.appDistributions.firstOrNull()?.let { (appName, count) ->
+            Triple(appName, count, snapshot?.topAppPackage)
         }
 
         if (importantWaiting > 0 || remindersWaiting > 0 || (topDistraction != null && topDistraction.second >= 3)) {
@@ -124,7 +123,7 @@ fun InsightsDashboard(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "Actionable Insights",
+                            text = "Needs attention",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -301,7 +300,7 @@ fun InsightsDashboard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.BarChart, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text("Hourly Distraction Activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Activity by hour", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 Spacer(Modifier.height(14.dp))
                 HourlyDistractionChart(distribution = insights.hourlyDistribution)
@@ -315,7 +314,7 @@ fun InsightsDashboard(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
-                Text("Top Chattiest Apps", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Most active apps", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(12.dp))
                 if (insights.appDistributions.isEmpty()) {
                     Text("No notification activity captured yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

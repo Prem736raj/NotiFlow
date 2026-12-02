@@ -1,0 +1,16 @@
+<resources>
+    <string name="media_save_title">Save WhatsApp media</string>
+    <string name="media_save_subtitle">Optionally copy accessible WhatsApp photos and videos into private storage.</string>
+    <string name="media_disclosure_title">Allow optional media saving?</string>
+    <string name="media_disclosure_body">NotiFlow asks Android for photo and video access to find WhatsApp media in shared storage. Depending on your Android choice, access may cover all photos and videos or only selected items. When enabled, NotiFlow scans and privately copies accessible WhatsApp photos and videos; the first scan can include existing files as well as new ones. It cannot save inaccessible or view-once media. Copies stay on this device until you delete them, even if you turn this feature off. You can view or delete copies in Settings, and revoke access in Android settings. This feature is optional.</string>
+    <string name="media_disclosure_continue">Continue</string>
+    <string name="media_disclosure_not_now">Not now</string>
+    <string name="media_open_settings">Open app settings</string>
+    <string name="media_stopping">Stopping media saving; an active copy is finishing or being discarded.</string>
+    <string name="media_scan_failed">The media scan could not finish. Try again.</string>
+    <string name="media_delete_result">Removed %1$d saved copies. If media saving is on, a later scan may copy the originals again.</string>
+    <string name="media_delete_partial">Removed %1$d saved copies. %2$d could not be deleted; try again. If media saving is on, a later scan may copy the originals again.</string>
+    <string name="media_delete_failed">Could not delete saved copies. Try again.</string>
+    <string name="media_delete_all_explanation">This removes private copies from NotiFlow, including untracked copies left by an interrupted or failed deletion. It does not delete the originals. If media saving is on, a later scan may copy accessible originals again. Turn it off first to prevent further scans.</string>
+    <string name="media_clear_all">Clear all saved media</string>
+</resources>

@@ -44,6 +44,8 @@ The privacy source is docs/privacy-policy/index.html. The Pages workflow at .git
 
 ## Remaining Play/device checks
 
+Use [the device and beta acceptance matrix](DEVICE_BETA_TEST_MATRIX.md) to record actual results per OEM and Android version. Emulator success alone does not complete a device check.
+
 - [ ] Verify consent, sensitive-data disclosure, and decline/revocation on physical devices.
 - [ ] Review final merged manifest, SDKs, Data Safety declarations and current Play submission rules; declare the optional scoped media permissions (READ_MEDIA_IMAGES/READ_MEDIA_VIDEO/READ_MEDIA_VISUAL_USER_SELECTED) as user-controlled, off-by-default, and on-device-only in the Data Safety form, and keep the view-once limitation consistent across app UI and policy.
 - [ ] Test capture, listener recovery, OTP/payment protection, reminders, app lock, and lock-screen privacy on Pixel/AOSP, Samsung and Xiaomi/HyperOS.

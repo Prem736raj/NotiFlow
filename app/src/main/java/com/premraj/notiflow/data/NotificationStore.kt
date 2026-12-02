@@ -3,28 +3,81 @@ package com.premraj.notiflow.data
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.DatabaseUtils
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import com.premraj.notiflow.intelligence.ExpenseParser
+import com.premraj.notiflow.intelligence.InsightsAnalyzer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
-class NotificationStore(context: Context) {
-    private val helper = Db(context.applicationContext)
+data class PendingReminder(val notificationId: Long, val remindAt: Long)
+internal data class IncomingWriteResult(val id: Long, val expenseProcessingFailed: Boolean)
+data class SearchCursor(val postedAt: Long, val id: Long)
+data class NotificationSearchPage(val items: List<NotificationItem>, val next: SearchCursor?)
+data class HistoryCursor(val sortAt: Long, val id: Long, val pinned: Boolean = false, val postedAt: Long = 0L, val high: Boolean = false)
+data class HistoryPage(val items: List<NotificationItem>, val next: HistoryCursor?)
+data class WidgetCounts(val pending: Int, val high: Int, val later: Int)
+data class HistoryCounts(val history: Int, val removed: Int, val all: Int)
+data class HomeDashboardCounts(
+    val now: Int = 0, val later: Int = 0, val digest: Int = 0, val important: Int = 0,
+    val dueToday: Int = 0, val overdue: Int = 0, val scheduled: Int = 0, val due: Int = 0,
+    val total: Int = 0, val nextPriorityExpiry: Long? = null
+)
+
+/** Replace one entry in an already sorted snapshot, placing it after equal entries. */
+internal fun <T> replaceSorted(
+    items: List<T>, replacement: T, sameEntry: (T) -> Boolean, order: Comparator<T>
+): List<T> {
+    val result = ArrayList<T>(items.size + 1)
+    var inserted = false
+    for (item in items) {
+        if (sameEntry(item)) continue
+        if (!inserted && order.compare(replacement, item) < 0) {
+            result.add(replacement)
+            inserted = true
+        }
+        result.add(item)
+    }
+    if (!inserted) result.add(replacement)
+    return result
+}
+data class NotificationSearchConstraints(
+    val fromInclusive: Long? = null,
+    val untilExclusive: Long? = null,
+    val categories: List<NotificationCategory> = emptyList(),
+    val states: List<NotificationState> = emptyList(),
+    val packageName: String? = null,
+    // These tokens are mandatory text matches; the caller's predicate remains authoritative.
+    val textTokens: List<String> = emptyList()
+)
+
+fun matchesNotificationText(tokens: List<String>, appName: String, packageName: String,
+    title: String?, body: String?, sender: String?, category: NotificationCategory): Boolean {
+    if (tokens.isEmpty()) return true
+    val text = listOfNotNull(appName, packageName, title, body, sender, category.label)
+        .joinToString(" ").lowercase()
+    return tokens.all { it in text }
+}
+
+class NotificationStore(context: Context, databaseName: String = DB_NAME) {
+    private val helper = Db(context.applicationContext, databaseName)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val _items = MutableStateFlow<List<NotificationItem>>(emptyList())
-    val items: StateFlow<List<NotificationItem>> = _items.asStateFlow()
+    private val _revision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = _revision.asStateFlow()
 
-    private val _expenses = MutableStateFlow<List<ExpenseTransaction>>(emptyList())
-    val expenses: StateFlow<List<ExpenseTransaction>> = _expenses.asStateFlow()
 
     private val _savedMedia = MutableStateFlow<List<SavedMedia>>(emptyList())
     val savedMedia: StateFlow<List<SavedMedia>> = _savedMedia.asStateFlow()
@@ -37,9 +90,11 @@ class NotificationStore(context: Context) {
     init {
         scope.launch {
             try {
-                mutationMutex.withLock {
-                    refreshFromDb()
-                    refreshSavedMediaFromDb()
+                readNotificationData("Load saved media") {
+                    mutationMutex.withLock {
+                        refreshFromDb()
+                        refreshSavedMediaFromDb()
+                    }
                 }
             } finally {
                 _initialLoadComplete.value = true
@@ -52,10 +107,18 @@ class NotificationStore(context: Context) {
         classification: ClassificationResult,
         isVip: Boolean,
         expenseTrackingEnabled: Boolean
-    ): Long = withContext(Dispatchers.IO) {
+    ): Long = upsertIncomingWithResult(incoming, classification, isVip, expenseTrackingEnabled).id
+
+    internal suspend fun upsertIncomingWithResult(
+        incoming: IncomingNotification,
+        classification: ClassificationResult,
+        isVip: Boolean,
+        expenseTrackingEnabled: Boolean
+    ): IncomingWriteResult = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
             val db = helper.writableDatabase
             db.beginTransaction()
+            var expenseProcessingFailed = false
             val id = try {
                 val existing = findByKey(db, incoming.key)
                 val now = System.currentTimeMillis()
@@ -89,31 +152,47 @@ class NotificationStore(context: Context) {
                 val rowId = if (existing == null) {
                     db.insertOrThrow(TABLE, null, values)
                 } else {
-                    db.update(TABLE, values, "id=?", arrayOf(existing.id.toString()))
+                    check(db.update(TABLE, values, "id=?", arrayOf(existing.id.toString())) == 1) {
+                        "Notification update did not persist"
+                    }
                     existing.id
                 }
 
                 if (expenseTrackingEnabled) {
-                    val parsedExpense = ExpenseParser.parse(
-                        title = incoming.title,
-                        body = incoming.body,
-                        packageName = incoming.packageName,
-                        appName = incoming.appName,
-                        notificationId = rowId,
-                        timestamp = incoming.postedAt
-                    )
-                    if (parsedExpense != null) {
-                        val expValues = ContentValues().apply {
-                            put("notification_id", rowId)
-                            put("amount", parsedExpense.amount)
-                            put("transaction_type", parsedExpense.transactionType.name)
-                            putNullable("merchant_or_party", parsedExpense.merchantOrParty)
-                            putNullable("account_ref", parsedExpense.accountRef)
-                            if (parsedExpense.balanceAfter != null) put("balance_after", parsedExpense.balanceAfter) else putNull("balance_after")
-                            put("expense_category", parsedExpense.expenseCategory.name)
-                            put("timestamp", incoming.postedAt)
+                    // An optional parser/write must not discard a captured alert.
+                    // A savepoint also restores an existing expense if REPLACE fails.
+                    db.execSQL("SAVEPOINT optional_expense")
+                    try {
+                        val parsedExpense = ExpenseParser.parse(
+                            title = incoming.title,
+                            body = incoming.body,
+                            packageName = incoming.packageName,
+                            appName = incoming.appName,
+                            notificationId = rowId,
+                            timestamp = incoming.postedAt
+                        )
+                        if (parsedExpense != null) {
+                            val expValues = ContentValues().apply {
+                                put("notification_id", rowId)
+                                put("amount", parsedExpense.amount)
+                                put("transaction_type", parsedExpense.transactionType.name)
+                                putNullable("merchant_or_party", parsedExpense.merchantOrParty)
+                                putNullable("account_ref", parsedExpense.accountRef)
+                                if (parsedExpense.balanceAfter != null) put("balance_after", parsedExpense.balanceAfter) else putNull("balance_after")
+                                put("expense_category", parsedExpense.expenseCategory.name)
+                                put("timestamp", incoming.postedAt)
+                            }
+                            check(db.insertWithOnConflict(TABLE_EXPENSES, null, expValues, SQLiteDatabase.CONFLICT_REPLACE) > 0L) {
+                                "Could not save derived expense"
+                            }
                         }
-                        db.insertWithOnConflict(TABLE_EXPENSES, null, expValues, SQLiteDatabase.CONFLICT_REPLACE)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        db.execSQL("ROLLBACK TO SAVEPOINT optional_expense")
+                        expenseProcessingFailed = true
+                    } finally {
+                        db.execSQL("RELEASE SAVEPOINT optional_expense")
                     }
                 }
                 db.setTransactionSuccessful()
@@ -121,8 +200,8 @@ class NotificationStore(context: Context) {
             } finally {
                 db.endTransaction()
             }
-            updateCacheFromDb(id)
-            id
+            notifyItemChanged()
+            IncomingWriteResult(id, expenseProcessingFailed)
         }
     }
 
@@ -136,7 +215,7 @@ class NotificationStore(context: Context) {
                 classification.amountHint?.let { put("amount_hint", it) }
             }
             helper.writableDatabase.update(TABLE, values, "id=?", arrayOf(id.toString()))
-            updateCacheFromDb(id)
+            notifyItemChanged()
         }
     }
 
@@ -151,7 +230,7 @@ class NotificationStore(context: Context) {
                 if (removedBySource) put("is_removed_by_source", 1)
             }
             db.update(TABLE, values, "id=?", arrayOf(existing.id.toString()))
-            updateCacheFromDb(existing.id)
+            notifyItemChanged()
         }
     }
 
@@ -160,14 +239,96 @@ class NotificationStore(context: Context) {
         if (state != NotificationState.LATER) putNull("remind_at")
     }
 
+    /** Apply capture rules only while the item is still active, under the same
+     * mutation lock as user state edits. Archive takes precedence over pin. */
+    suspend fun applyAutomationActionsIfActive(id: Long, pin: Boolean, archive: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!pin && !archive) return@withContext false
+        mutationMutex.withLock {
+            val values = ContentValues().apply {
+                if (archive) {
+                    put("state", NotificationState.ARCHIVED.name)
+                    putNull("remind_at")
+                } else {
+                    put("pinned", 1)
+                }
+                put("updated_at", System.currentTimeMillis())
+            }
+            val selection = if (archive) "id=? AND state=?" else "id=? AND state=? AND pinned=0"
+            val changed = helper.writableDatabase.update(
+                TABLE, values, selection, arrayOf(id.toString(), NotificationState.ACTIVE.name)
+            ) > 0
+            if (changed) notifyItemChanged()
+            changed
+        }
+    }
+
     suspend fun setReminder(id: Long, remindAt: Long?) = update(id) {
         if (remindAt == null) {
             putNull("remind_at")
-            put("state", NotificationState.ACTIVE.name)
+            // Cancel the scheduled alert without discarding the user's Later task.
         } else {
             put("remind_at", remindAt)
             put("state", NotificationState.LATER.name)
         }
+    }
+
+    /** Restore an Undo snapshot atomically, including an explicitly absent reminder. */
+    suspend fun restoreWorkflowState(id: Long, state: NotificationState, remindAt: Long?) = update(id) {
+        put("state", state.name)
+        if (state == NotificationState.LATER && remindAt != null) {
+            put("remind_at", remindAt)
+        } else {
+            putNull("remind_at")
+        }
+    }
+
+    /**
+     * A posted reminder stays in Later until the user explicitly completes it.
+     * A conditional update protects a new schedule or state change made while
+     * the old worker was posting its notification.
+     */
+    suspend fun markReminderDelivered(id: Long, expectedAt: Long): Boolean = withContext(Dispatchers.IO) {
+        mutationMutex.withLock {
+            markReminderDeliveredLocked(id, expectedAt)
+        }
+    }
+
+    /**
+     * Serialize posting with reminder edits. A worker that read an old reminder
+     * must not post a stale alert after a user reschedules or completes it.
+     * If posting throws, keep the reminder pending for WorkManager's retry.
+     */
+    suspend fun deliverReminderIfCurrent(
+        id: Long,
+        requestedAt: Long?,
+        post: (NotificationItem) -> Unit
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutationMutex.withLock {
+            val item = getInternal(helper.readableDatabase, id) ?: return@withLock false
+            val dueAt = item.remindAt ?: return@withLock false
+            if (item.state != NotificationState.LATER ||
+                (requestedAt != null && requestedAt != dueAt) ||
+                dueAt > System.currentTimeMillis()
+            ) return@withLock false
+
+            post(item)
+            markReminderDeliveredLocked(id, dueAt)
+        }
+    }
+
+    private fun markReminderDeliveredLocked(id: Long, expectedAt: Long): Boolean {
+        val values = ContentValues().apply {
+            putNull("remind_at")
+            put("updated_at", System.currentTimeMillis())
+        }
+        val changed = helper.writableDatabase.update(
+            TABLE,
+            values,
+            "id=? AND state=? AND remind_at=?",
+            arrayOf(id.toString(), NotificationState.LATER.name, expectedAt.toString())
+        ) > 0
+        if (changed) notifyItemChanged()
+        return changed
     }
 
     suspend fun setCategory(id: Long, category: NotificationCategory, userOverride: Boolean = true) = update(id) {
@@ -186,11 +347,24 @@ class NotificationStore(context: Context) {
 
     suspend fun delete(id: Long) = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
-            helper.writableDatabase.delete(TABLE_EXPENSES, "notification_id=?", arrayOf(id.toString()))
-            helper.writableDatabase.delete(TABLE, "id=?", arrayOf(id.toString()))
-            _items.value = _items.value.filterNot { it.id == id }
-            _expenses.value = _expenses.value.filterNot { it.notificationId == id }
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                deleteExpectedRows(db, TABLE_EXPENSES, "notification_id=?", arrayOf(id.toString()))
+                deleteExpectedRows(db, TABLE, "id=?", arrayOf(id.toString()))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            _revision.value++
         }
+    }
+
+    private fun updateExpectedNotification(db: SQLiteDatabase, id: Long, values: ContentValues) {
+        val args = arrayOf(id.toString())
+        val exists = db.rawQuery("SELECT 1 FROM $TABLE WHERE id=?", args).use { it.moveToFirst() }
+        val updated = db.update(TABLE, values, "id=?", args)
+        if (exists && updated != 1) throw SQLiteException("Notification update was not applied")
     }
 
     suspend fun bulkSetState(ids: Collection<Long>, state: NotificationState) = withContext(Dispatchers.IO) {
@@ -205,7 +379,7 @@ class NotificationStore(context: Context) {
             db.beginTransaction()
             try {
                 ids.distinct().forEach { id ->
-                    db.update(TABLE, values, "id=?", arrayOf(id.toString()))
+                    updateExpectedNotification(db, id, values)
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -227,7 +401,7 @@ class NotificationStore(context: Context) {
             db.beginTransaction()
             try {
                 ids.distinct().forEach { id ->
-                    db.update(TABLE, values, "id=?", arrayOf(id.toString()))
+                    updateExpectedNotification(db, id, values)
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -244,8 +418,8 @@ class NotificationStore(context: Context) {
             db.beginTransaction()
             try {
                 ids.distinct().forEach { id ->
-                    db.delete(TABLE_EXPENSES, "notification_id=?", arrayOf(id.toString()))
-                    db.delete(TABLE, "id=?", arrayOf(id.toString()))
+                    deleteExpectedRows(db, TABLE_EXPENSES, "notification_id=?", arrayOf(id.toString()))
+                    deleteExpectedRows(db, TABLE, "id=?", arrayOf(id.toString()))
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -255,12 +429,29 @@ class NotificationStore(context: Context) {
         }
     }
 
+    /** Called inside a write transaction. Missing rows are fine; ignored deletes are not. */
+    private fun deleteExpectedRows(db: SQLiteDatabase, table: String, selection: String?, args: Array<String>?) {
+        val where = selection?.let { " WHERE $it" }.orEmpty()
+        val expected = db.rawQuery("SELECT COUNT(*) FROM $table$where", args).use { cursor ->
+            check(cursor.moveToFirst())
+            cursor.getLong(0)
+        }
+        val deleted = db.delete(table, selection, args).toLong()
+        if (deleted != expected) throw SQLiteException("Deletion did not remove all expected rows")
+    }
+
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
-            helper.writableDatabase.delete(TABLE_EXPENSES, null, null)
-            helper.writableDatabase.delete(TABLE, null, null)
-            _items.value = emptyList()
-            _expenses.value = emptyList()
+            val db = helper.writableDatabase
+            db.beginTransaction()
+            try {
+                deleteExpectedRows(db, TABLE_EXPENSES, null, null)
+                deleteExpectedRows(db, TABLE, null, null)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            _revision.value++
         }
     }
 
@@ -288,14 +479,17 @@ class NotificationStore(context: Context) {
 
     suspend fun insertSavedMedia(media: SavedMedia): Long = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
-            helper.writableDatabase.rawQuery(
-                "SELECT COUNT(*) FROM $TABLE_SAVED_MEDIA WHERE content_hash=?",
-                arrayOf(media.contentHash)
-            ).use { if (it.moveToFirst() && it.getInt(0) > 0) return@withLock -1L }
-
             val db = helper.writableDatabase
             db.beginTransaction()
             val rowId = try {
+                val duplicate = db.rawQuery(
+                    "SELECT 1 FROM $TABLE_SAVED_MEDIA WHERE content_hash=? OR original_uri=? LIMIT 1",
+                    arrayOf(media.contentHash, media.originalUri)
+                ).use { it.moveToFirst() }
+                if (duplicate) {
+                    db.setTransactionSuccessful()
+                    return@withLock -1L
+                }
                 val values = ContentValues().apply {
                     put("package_name", media.packageName)
                     put("display_name", media.displayName)
@@ -313,7 +507,9 @@ class NotificationStore(context: Context) {
                         putNull("notification_id")
                     }
                 }
-                val inserted = db.insertWithOnConflict(TABLE_SAVED_MEDIA, null, values, SQLiteDatabase.CONFLICT_IGNORE)
+                // Ignore only known duplicates. Other database failures must reach
+                // the scan so it retains its retry watermark.
+                val inserted = db.insertOrThrow(TABLE_SAVED_MEDIA, null, values)
                 db.setTransactionSuccessful()
                 inserted
             } finally {
@@ -359,19 +555,10 @@ class NotificationStore(context: Context) {
             }
         }
 
-    suspend fun deleteSavedMedia(id: Long) = withContext(Dispatchers.IO) {
+    internal suspend fun deleteSavedMedia(id: Long) = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
             helper.writableDatabase.delete(TABLE_SAVED_MEDIA, "id=?", arrayOf(id.toString()))
             refreshSavedMediaFromDb()
-        }
-    }
-
-    suspend fun clearedSavedMediaRows(): List<SavedMedia> = withContext(Dispatchers.IO) {
-        mutationMutex.withLock {
-            val rows = querySavedMedia()
-            helper.writableDatabase.delete(TABLE_SAVED_MEDIA, null, null)
-            refreshSavedMediaFromDb()
-            rows
         }
     }
 
@@ -414,6 +601,296 @@ class NotificationStore(context: Context) {
         query()
     }
 
+    /** The count and rows belong to the same database snapshot; the sequence must not escape [block]. */
+    suspend fun <T> withArchiveSnapshot(block: (Int, Sequence<NotificationItem>) -> T): T = withContext(Dispatchers.IO) {
+        val job = coroutineContext
+        val db = helper.readableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val count = db.rawQuery("SELECT COUNT(*) FROM $TABLE", null).use { cursor ->
+                cursor.moveToFirst()
+                cursor.getInt(0)
+            }
+            db.query(TABLE, null, null, null, null, null, "posted_at DESC, id DESC").use { cursor ->
+                val items = sequence {
+                    while (cursor.moveToNext()) {
+                        job.ensureActive()
+                        yield(cursor.toItem(null))
+                    }
+                }
+                val result = block(count, items)
+                db.setTransactionSuccessful()
+                result
+            }
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** Match the widget's effective-priority rules without loading notification bodies. */
+    suspend fun widgetCounts(now: Long = System.currentTimeMillis()): WidgetCounts = withContext(Dispatchers.IO) {
+        val pending = "state='ACTIVE' AND (is_active=1 OR pinned=1) AND (is_vip=1 OR priority!='LOW' OR pinned=1)"
+        val high = "(is_vip=1 OR (priority='HIGH' AND (category!='OTP' OR ? - posted_at<=900000)))"
+        helper.readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(CASE WHEN $pending THEN 1 ELSE 0 END),0), " +
+                "COALESCE(SUM(CASE WHEN $pending AND $high THEN 1 ELSE 0 END),0), " +
+                "COALESCE(SUM(CASE WHEN state='LATER' THEN 1 ELSE 0 END),0) FROM $TABLE",
+            arrayOf(now.toString())
+        ).use { cursor ->
+            cursor.moveToFirst()
+            WidgetCounts(cursor.getInt(0), cursor.getInt(1), cursor.getInt(2))
+        }
+    }
+
+    suspend fun historyCounts(): HistoryCounts = withContext(Dispatchers.IO) {
+        helper.readableDatabase.rawQuery(
+            "SELECT COUNT(CASE WHEN state IN ('DONE','ARCHIVED') OR (is_active=0 AND state='ACTIVE' AND pinned=0) THEN 1 END), " +
+                "COUNT(CASE WHEN is_removed_by_source=1 THEN 1 END), " +
+                "COUNT(CASE WHEN state IN ('ACTIVE','LATER') THEN 1 END) FROM $TABLE", null
+        ).use { cursor ->
+            cursor.moveToFirst()
+            HistoryCounts(cursor.getInt(0), cursor.getInt(1), cursor.getInt(2))
+        }
+    }
+
+    /** Counts match the Now, Later and Digest membership and local-day reminder boundaries. */
+    suspend fun homeDashboardCounts(now: Long, startOfToday: Long, endOfToday: Long): HomeDashboardCounts =
+        withContext(Dispatchers.IO) {
+            val active = "state='ACTIVE'"
+            val high = "(is_vip=1 OR (priority='HIGH' AND (category!='OTP' OR ? - posted_at<=900000)))"
+            val pending = "$active AND (is_active=1 OR pinned=1) AND (is_vip=1 OR priority!='LOW' OR pinned=1)"
+            helper.readableDatabase.rawQuery(
+                "SELECT COUNT(CASE WHEN $pending THEN 1 END), " +
+                    "COUNT(CASE WHEN state='LATER' THEN 1 END), " +
+                    "COUNT(CASE WHEN $active AND is_vip=0 AND priority='LOW' THEN 1 END), " +
+                    "COUNT(CASE WHEN $pending AND $high THEN 1 END), " +
+                    "COUNT(CASE WHEN state='LATER' AND remind_at>=? AND remind_at<=? THEN 1 END), " +
+                    "COUNT(CASE WHEN state='LATER' AND remind_at<? THEN 1 END), " +
+                    "COUNT(CASE WHEN state='LATER' AND remind_at IS NOT NULL THEN 1 END), " +
+                    "COUNT(CASE WHEN state='LATER' AND remind_at<=? THEN 1 END), COUNT(*), " +
+                    "MIN(CASE WHEN state='ACTIVE' AND (is_active=1 OR pinned=1) AND is_vip=0 " +
+                    "AND priority='HIGH' AND category='OTP' AND posted_at>=? THEN posted_at+900001 END) FROM $TABLE",
+                arrayOf(now.toString(), startOfToday.toString(), endOfToday.toString(),
+                    startOfToday.toString(), now.toString(), (now - 900_000L).toString())
+            ).use { c ->
+                c.moveToFirst()
+                HomeDashboardCounts(c.getInt(0), c.getInt(1), c.getInt(2), c.getInt(3),
+                    c.getInt(4), c.getInt(5), c.getInt(6), c.getInt(7), c.getInt(8),
+                    if (c.isNull(9)) null else c.getLong(9))
+            }
+        }
+
+    /** Stream the narrow projection so insights do not materialize the notification history. */
+    suspend fun insights(range: InsightsTimeRange, now: Long = System.currentTimeMillis()): NotificationInsights =
+        withContext(Dispatchers.IO) {
+            val accumulator = InsightsAnalyzer.Accumulator(range)
+            helper.readableDatabase.query(TABLE, arrayOf("posted_at", "app_name", "category"),
+                "posted_at>=? AND posted_at<=?",
+                arrayOf(InsightsAnalyzer.startOfRange(range, now).toString(), now.toString()),
+                null, null, "pinned DESC, posted_at DESC").use { cursor ->
+                while (cursor.moveToNext()) {
+                    coroutineContext.ensureActive()
+                    accumulator.add(cursor.getLong(0), cursor.getString(1),
+                        enumOrDefault(cursor.getString(2), NotificationCategory.OTHER))
+                }
+            }
+            accumulator.result()
+        }
+
+    /** Read dashboard suggestions with the same priority and ordering as the history list. */
+    suspend fun insightsSnapshot(range: InsightsTimeRange, now: Long = System.currentTimeMillis()): InsightsSnapshot =
+        withContext(Dispatchers.IO) {
+            val stats = insights(range, now)
+            val db = helper.readableDatabase
+            val counts = db.rawQuery(
+                "SELECT COUNT(CASE WHEN state='ACTIVE' AND (pinned=1 OR is_vip=1 OR " +
+                    "(priority='HIGH' AND (category!='OTP' OR ? - posted_at<=900000))) THEN 1 END), " +
+                    "COUNT(CASE WHEN state='LATER' THEN 1 END) FROM $TABLE",
+                arrayOf(now.toString())
+            ).use { cursor ->
+                cursor.moveToFirst()
+                cursor.getInt(0) to cursor.getInt(1)
+            }
+            val topPackage = stats.appDistributions.firstOrNull()?.first?.let { appName ->
+                db.query(TABLE, arrayOf("package_name"), "app_name=?", arrayOf(appName),
+                    null, null, "pinned DESC, posted_at DESC", "1").use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }
+            InsightsSnapshot(stats, counts.first, counts.second, topPackage)
+        }
+
+    suspend fun historyPage(section: HomeSection, after: HistoryCursor?, limit: Int = 40,
+        now: Long = System.currentTimeMillis(), focusOnHigh: Boolean = false): HistoryPage =
+        withContext(Dispatchers.IO) {
+            require(section in setOf(HomeSection.HISTORY, HomeSection.DELETED, HomeSection.ALL, HomeSection.DIGEST, HomeSection.LATER, HomeSection.NOW))
+            require(limit in 1..100)
+            val db = helper.readableDatabase
+            val high = "(is_vip=1 OR (priority='HIGH' AND (category!='OTP' OR posted_at >= ${now - 900_000L})))"
+            val where = when (section) {
+                HomeSection.NOW -> "state='ACTIVE' AND (is_active=1 OR pinned=1) AND " +
+                    "(is_vip=1 OR priority!='LOW' OR pinned=1)" +
+                    if (focusOnHigh) " AND (pinned=1 OR $high)" else ""
+                HomeSection.HISTORY -> "(state IN (?, ?) OR (is_active=0 AND state=? AND pinned=0))"
+                HomeSection.ALL -> "state IN (?, ?)"
+                HomeSection.DIGEST -> "state='ACTIVE' AND is_vip=0 AND priority='LOW'"
+                HomeSection.LATER -> "state='LATER'"
+                else -> "is_removed_by_source=1"
+            }
+            val args = when (section) {
+                HomeSection.HISTORY -> mutableListOf(NotificationState.DONE.name, NotificationState.ARCHIVED.name, NotificationState.ACTIVE.name)
+                HomeSection.ALL -> mutableListOf(NotificationState.ACTIVE.name, NotificationState.LATER.name)
+                else -> mutableListOf()
+            }
+            val selection: String
+            val order: String
+            when (section) {
+                HomeSection.NOW -> {
+                    order = "pinned DESC, $high DESC, posted_at DESC, id DESC"
+                    selection = if (after == null) where else {
+                        args.addAll(listOf(if (after.pinned) "1" else "0", if (after.pinned) "1" else "0",
+                            if (after.high) "1" else "0", if (after.high) "1" else "0",
+                            after.sortAt.toString(), after.sortAt.toString(), after.id.toString()))
+                        "$where AND (pinned<? OR (pinned=? AND ($high<CAST(? AS INTEGER) OR " +
+                            "($high=CAST(? AS INTEGER) AND (posted_at<? OR (posted_at=? AND id<?))))))"
+                    }
+                }
+                HomeSection.LATER -> {
+                    val sort = "COALESCE(remind_at, 9223372036854775807)"
+                    order = "$sort ASC, pinned DESC, posted_at DESC, id DESC"
+                    selection = if (after == null) where else {
+                        args.addAll(listOf(after.sortAt.toString(), after.sortAt.toString(),
+                            if (after.pinned) "1" else "0", if (after.pinned) "1" else "0",
+                            after.postedAt.toString(), after.postedAt.toString(), after.id.toString()))
+                        "$where AND ($sort>CAST(? AS INTEGER) OR ($sort=CAST(? AS INTEGER) AND (pinned<? OR (pinned=? AND " +
+                            "(posted_at<? OR (posted_at=? AND id<?))))))"
+                    }
+                }
+                HomeSection.DIGEST -> {
+                    order = "posted_at DESC, pinned DESC, id DESC"
+                    selection = if (after == null) where else {
+                        args.addAll(listOf(after.sortAt.toString(), after.sortAt.toString(),
+                            if (after.pinned) "1" else "0", if (after.pinned) "1" else "0", after.id.toString()))
+                        "$where AND (posted_at<? OR (posted_at=? AND (pinned<? OR (pinned=? AND id<?))))"
+                    }
+                }
+                else -> {
+                    val sort = if (section == HomeSection.ALL) "posted_at" else "updated_at"
+                    order = "$sort DESC, id DESC"
+                    selection = if (after == null) where else {
+                        args.addAll(listOf(after.sortAt.toString(), after.sortAt.toString(), after.id.toString()))
+                        "$where AND ($sort<? OR ($sort=? AND id<?))"
+                    }
+                }
+            }
+            val rows = db.query(TABLE, null, selection, args.toTypedArray(), null, null,
+                order, (limit + 1).toString()).use { cursor ->
+                buildList { while (cursor.moveToNext()) add(cursor.toItem(null)) }
+            }
+            val items = attachExpenses(db, rows.take(limit))
+            val next = if (rows.size > limit) items.last().let {
+                val sortAt = when (section) {
+                    HomeSection.ALL, HomeSection.DIGEST, HomeSection.NOW -> it.postedAt
+                    HomeSection.LATER -> it.remindAt ?: Long.MAX_VALUE
+                    else -> it.updatedAt
+                }
+                HistoryCursor(sortAt, it.id, it.pinned, it.postedAt,
+                    com.premraj.notiflow.intelligence.LocalIntelligence.effectivePriority(it, now) == NotificationPriority.HIGH)
+            } else null
+            HistoryPage(items, next)
+        }
+
+    /** Count rule matches without retaining history; return at most three recent examples. */
+    suspend fun previewAutomationRule(keyword: String, packageName: String?): Pair<Int, List<NotificationItem>> =
+        withContext(Dispatchers.IO) {
+            val rule = AutomationRule("preview", keyword, packageName, AutomationAction.PIN)
+            val examples = ArrayList<NotificationItem>(3)
+            var count = 0
+            helper.readableDatabase.query(TABLE, null, null, null, null, null, "updated_at DESC, id DESC").use { cursor ->
+                while (cursor.moveToNext()) {
+                    coroutineContext.ensureActive()
+                    val item = cursor.toItem(null)
+                    if (AutomationEngine.evaluate(listOf(rule), item.packageName, item.title, item.body, item.sender).matched) {
+                        count++
+                        if (examples.size < 3) examples.add(item)
+                    }
+                }
+            }
+            count to examples
+        }
+
+    /** Scan in bounded, stable-key batches; keep only the requested matches in memory. */
+    suspend fun searchPage(
+        after: SearchCursor?,
+        limit: Int = 40,
+        constraints: NotificationSearchConstraints = NotificationSearchConstraints(),
+        matches: (NotificationItem) -> Boolean
+    ): NotificationSearchPage = withContext(Dispatchers.IO) {
+        require(limit in 1..100)
+        val db = helper.readableDatabase
+        val found = ArrayList<NotificationItem>(limit)
+        val asciiToken = constraints.textTokens.filter { token ->
+            token.isNotEmpty() && token.all { it in ' '..'~' }
+        }.maxByOrNull { it.length }
+        var cursor = after
+        while (true) {
+            coroutineContext.ensureActive()
+            // Stop the first filtered query as soon as it can fill the requested page.
+            val batchSize = if (asciiToken != null && cursor == after) limit else 128
+            val clauses = mutableListOf<String>()
+            val args = mutableListOf<String>()
+            fun constrain(clause: String, value: String) { clauses.add(clause); args.add(value) }
+            constraints.fromInclusive?.let { constrain("posted_at>=?", it.toString()) }
+            constraints.untilExclusive?.let { constrain("posted_at<?", it.toString()) }
+            constraints.categories.forEach { constrain("category=?", it.name) }
+            constraints.states.forEach { constrain("state=?", it.name) }
+            constraints.packageName?.let { constrain("package_name=?", it) }
+            // SQLite lower() handles ASCII. Pass through other text for Kotlin's Unicode matching.
+            asciiToken?.let { constrain(ASCII_SEARCH_CANDIDATE, it) }
+            cursor?.let {
+                // The leading bound lets SQLite seek into the posted-at index for each batch.
+                clauses.add("(posted_at<=? AND (posted_at<? OR id<?))")
+                args.addAll(listOf(it.postedAt.toString(), it.postedAt.toString(), it.id.toString()))
+            }
+            val selection = clauses.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
+            var scanned = 0
+            db.query(TABLE, null, selection, args.toTypedArray(), null, null, "posted_at DESC, id DESC", batchSize.toString()).use { rows ->
+                while (rows.moveToNext()) {
+                    coroutineContext.ensureActive()
+                    scanned++
+                    cursor = SearchCursor(rows.getLong(rows.col("posted_at")), rows.getLong(rows.col("id")))
+                    if (constraints.textTokens.isNotEmpty() && !matchesNotificationText(
+                            constraints.textTokens, rows.getString(rows.col("app_name")),
+                            rows.getString(rows.col("package_name")), rows.getNullableString("title"),
+                            rows.getNullableString("body"), rows.getNullableString("sender"),
+                            enumOrDefault(rows.getString(rows.col("category")), NotificationCategory.OTHER)
+                        )) continue
+                    val item = rows.toItem(null)
+                    if (matches(item)) {
+                        found.add(item)
+                        if (found.size == limit) break
+                    }
+                }
+            }
+            if (found.size == limit) return@withContext NotificationSearchPage(attachExpenses(db, found), cursor)
+            if (scanned < batchSize) return@withContext NotificationSearchPage(attachExpenses(db, found), null)
+        }
+        @Suppress("UNREACHABLE_CODE")
+        NotificationSearchPage(found, null)
+    }
+
+    /** Read only the fields needed by WorkManager reconciliation. */
+    suspend fun pendingReminders(): List<PendingReminder> = withContext(Dispatchers.IO) {
+        helper.readableDatabase.query(
+            TABLE, arrayOf("id", "remind_at"), "state=? AND remind_at IS NOT NULL",
+            arrayOf(NotificationState.LATER.name), null, null, null
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(PendingReminder(cursor.getLong(0), cursor.getLong(1)))
+            }
+        }
+    }
+
     suspend fun itemsBetween(
         sinceExclusive: Long,
         untilInclusive: Long,
@@ -451,13 +928,17 @@ class NotificationStore(context: Context) {
         mutationMutex.withLock {
             val now = System.currentTimeMillis()
             val retentionCutoff = now - retentionDays * 86_400_000L
-            var count = helper.writableDatabase.delete(TABLE, "posted_at<? AND pinned=0 AND remind_at IS NULL AND is_active=0", arrayOf(retentionCutoff.toString()))
+            // Later is a user-managed follow-up queue even after its reminder is
+            // delivered or canceled. VIP items are also intentionally retained.
+            val removable = "posted_at<? AND pinned=0 AND is_vip=0 AND state!=? AND remind_at IS NULL AND is_active=0"
+            val later = NotificationState.LATER.name
+            var count = helper.writableDatabase.delete(TABLE, removable, arrayOf(retentionCutoff.toString(), later))
             val otpCutoff = now - 2 * 86_400_000L
-            count += helper.writableDatabase.delete(TABLE, "posted_at<? AND pinned=0 AND remind_at IS NULL AND is_active=0 AND category=?", arrayOf(otpCutoff.toString(), NotificationCategory.OTP.name))
+            count += helper.writableDatabase.delete(TABLE, "$removable AND category=?", arrayOf(otpCutoff.toString(), later, NotificationCategory.OTP.name))
             val lowValueCutoff = now - minOf(retentionDays, 14) * 86_400_000L
-            count += helper.writableDatabase.delete(TABLE, "posted_at<? AND pinned=0 AND remind_at IS NULL AND is_active=0 AND category IN (?,?)", arrayOf(lowValueCutoff.toString(), NotificationCategory.PROMOTION.name, NotificationCategory.SPAM.name))
+            count += helper.writableDatabase.delete(TABLE, "$removable AND category IN (?,?)", arrayOf(lowValueCutoff.toString(), later, NotificationCategory.PROMOTION.name, NotificationCategory.SPAM.name))
             val deliveryCutoff = now - minOf(retentionDays, 21) * 86_400_000L
-            count += helper.writableDatabase.delete(TABLE, "posted_at<? AND pinned=0 AND remind_at IS NULL AND category=? AND is_active=0", arrayOf(deliveryCutoff.toString(), NotificationCategory.DELIVERY.name))
+            count += helper.writableDatabase.delete(TABLE, "$removable AND category=?", arrayOf(deliveryCutoff.toString(), later, NotificationCategory.DELIVERY.name))
             refreshFromDb()
             count
         }
@@ -510,6 +991,14 @@ class NotificationStore(context: Context) {
             db.beginTransaction()
             try {
                 items.forEach { item ->
+                    // Only an existing key is a duplicate. CONFLICT_IGNORE also
+                    // suppresses unrelated constraint failures, which would
+                    // otherwise make a partial import look successful.
+                    val alreadyPresent = db.query(
+                        TABLE, arrayOf("id"), "notification_key=?", arrayOf(item.notificationKey),
+                        null, null, null, "1"
+                    ).use { it.moveToFirst() }
+                    if (alreadyPresent) return@forEach
                     val values = ContentValues().apply {
                         put("notification_key", item.notificationKey)
                         put("package_name", item.packageName)
@@ -534,9 +1023,8 @@ class NotificationStore(context: Context) {
                         item.amountHint?.let { put("amount_hint", it) } ?: putNull("amount_hint")
                         put("is_removed_by_source", if (item.isRemovedBySource) 1 else 0)
                     }
-                    if (db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L) {
-                        imported++
-                    }
+                    db.insertOrThrow(TABLE, null, values)
+                    imported++
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -554,24 +1042,39 @@ class NotificationStore(context: Context) {
         }
     }
 
+    suspend fun expenseCount(): Int = withContext(Dispatchers.IO) {
+        helper.readableDatabase.rawQuery("SELECT COUNT(*) FROM $TABLE_EXPENSES", null).use { cursor ->
+            cursor.moveToFirst()
+            cursor.getInt(0)
+        }
+    }
+
     suspend fun getExpenseSummary(since: Long = 0L, until: Long = Long.MAX_VALUE): ExpenseSummary =
         withContext(Dispatchers.IO) {
-            val list = queryExpenses("timestamp >= ? AND timestamp <= ?", arrayOf(since.toString(), until.toString()))
             var totalDebit = 0.0
             var totalCredit = 0.0
             var debitCount = 0
             var creditCount = 0
             val categoryMap = mutableMapOf<ExpenseCategory, Double>()
 
-            for (tx in list) {
-                if (tx.transactionType == TransactionType.DEBIT) {
-                    totalDebit += tx.amount
-                    debitCount++
-                    val curr = categoryMap.getOrDefault(tx.expenseCategory, 0.0)
-                    categoryMap[tx.expenseCategory] = curr + tx.amount
-                } else {
-                    totalCredit += tx.amount
-                    creditCount++
+            helper.readableDatabase.rawQuery(
+                "SELECT transaction_type, expense_category, SUM(amount), COUNT(*) FROM $TABLE_EXPENSES " +
+                    "WHERE timestamp >= ? AND timestamp <= ? GROUP BY transaction_type, expense_category",
+                arrayOf(since.toString(), until.toString())
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val type = enumOrDefault(cursor.getString(0), TransactionType.DEBIT)
+                    val category = enumOrDefault(cursor.getString(1), ExpenseCategory.GENERAL)
+                    val amount = cursor.getDouble(2)
+                    val count = cursor.getInt(3)
+                    if (type == TransactionType.DEBIT) {
+                        totalDebit += amount
+                        debitCount += count
+                        categoryMap[category] = categoryMap.getOrDefault(category, 0.0) + amount
+                    } else {
+                        totalCredit += amount
+                        creditCount += count
+                    }
                 }
             }
 
@@ -581,14 +1084,42 @@ class NotificationStore(context: Context) {
                 netBalanceDiff = totalCredit - totalDebit,
                 debitCount = debitCount,
                 creditCount = creditCount,
-                categoryBreakdown = categoryMap,
-                transactions = list
+                categoryBreakdown = categoryMap
             )
         }
+
+    suspend fun expensePage(
+        since: Long, until: Long, type: TransactionType?, after: ExpenseCursor?, limit: Int = 40
+    ): ExpensePage = withContext(Dispatchers.IO) {
+        require(limit in 1..100)
+        val where = mutableListOf("timestamp >= ?", "timestamp <= ?")
+        val args = mutableListOf(since.toString(), until.toString())
+        if (type != null) {
+            // Unknown persisted types have historically been displayed as debits.
+            where += if (type == TransactionType.CREDIT) "transaction_type = ?" else "transaction_type != ?"
+            args += TransactionType.CREDIT.name
+        }
+        if (after != null) {
+            where += "(timestamp < ? OR (timestamp = ? AND id < ?))"
+            args += listOf(after.timestamp.toString(), after.timestamp.toString(), after.id.toString())
+        }
+        val rows = queryExpenses(where.joinToString(" AND "), args.toTypedArray(), "timestamp DESC, id DESC", limit + 1)
+        val items = rows.take(limit)
+        ExpensePage(items, if (rows.size > limit) items.last().let { ExpenseCursor(it.timestamp, it.id) } else null)
+    }
 
     suspend fun synchronizeVipFlags(rules: Set<String>) = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
             val db = helper.writableDatabase
+            if (rules.isEmpty()) {
+                val values = ContentValues().apply {
+                    put("is_vip", 0)
+                    put("updated_at", System.currentTimeMillis())
+                }
+                if (db.update(TABLE, values, "is_vip=1", null) > 0) refreshFromDb()
+                return@withLock
+            }
+            var changed = false
             db.beginTransaction()
             try {
                 db.query(TABLE, arrayOf("id", "package_name", "sender", "is_vip"), null, null, null, null, null).use { cursor ->
@@ -608,7 +1139,7 @@ class NotificationStore(context: Context) {
                                 put("is_vip", if (shouldBeVip) 1 else 0)
                                 put("updated_at", System.currentTimeMillis())
                             }
-                            db.update(TABLE, values, "id=?", arrayOf(id.toString()))
+                            changed = db.update(TABLE, values, "id=?", arrayOf(id.toString())) > 0 || changed
                         }
                     }
                 }
@@ -616,7 +1147,7 @@ class NotificationStore(context: Context) {
             } finally {
                 db.endTransaction()
             }
-            refreshFromDb()
+            if (changed) refreshFromDb()
         }
     }
 
@@ -627,7 +1158,7 @@ class NotificationStore(context: Context) {
                 put("updated_at", System.currentTimeMillis())
             }
             helper.writableDatabase.update(TABLE, values, "id=?", arrayOf(id.toString()))
-            updateCacheFromDb(id)
+            notifyItemChanged()
         }
     }
 
@@ -663,13 +1194,25 @@ class NotificationStore(context: Context) {
         }
     }
 
+    /** A page contains at most 100 IDs, safely below SQLite's bind parameter limit. */
+    private fun attachExpenses(db: SQLiteDatabase, items: List<NotificationItem>): List<NotificationItem> {
+        if (items.isEmpty()) return items
+        val placeholders = List(items.size) { "?" }.joinToString(",")
+        val expenses = db.query(TABLE_EXPENSES, null, "notification_id IN ($placeholders)",
+            items.map { it.id.toString() }.toTypedArray(), null, null, null).use { cursor ->
+            buildMap { while (cursor.moveToNext()) cursor.toExpense().let { put(it.notificationId, it) } }
+        }
+        return items.map { it.copy(expenseTransaction = expenses[it.id]) }
+    }
+
     private fun query(
         selection: String? = null,
         args: Array<String>? = null,
         order: String = "pinned DESC, posted_at DESC",
-        limit: Int? = null
+        limit: Int? = null,
+        expenses: List<ExpenseTransaction> = queryExpenses()
     ): List<NotificationItem> {
-        val allExpenses = queryExpenses().associateBy { it.notificationId }
+        val allExpenses = expenses.associateBy { it.notificationId }
         return helper.readableDatabase.query(TABLE, null, selection, args, null, null, order, limit?.toString()).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -681,27 +1224,12 @@ class NotificationStore(context: Context) {
     }
 
     private fun refreshFromDb() {
-        val expensesList = queryExpenses()
-        _expenses.value = expensesList
-        _items.value = query()
+        _revision.value++
     }
 
-    private fun updateCacheFromDb(id: Long): NotificationItem? {
-        val item = getInternal(helper.readableDatabase, id) ?: run {
-            _items.value = _items.value.filterNot { it.id == id }
-            _expenses.value = _expenses.value.filterNot { it.notificationId == id }
-            return null
-        }
-        _items.value = (_items.value.filterNot { it.id == id } + item)
-            .sortedWith(compareByDescending<NotificationItem> { it.pinned }.thenByDescending { it.postedAt })
-        val expense = item.expenseTransaction
-        _expenses.value = if (expense == null) {
-            _expenses.value.filterNot { it.notificationId == id }
-        } else {
-            (_expenses.value.filterNot { it.notificationId == id } + expense)
-                .sortedByDescending { it.timestamp }
-        }
-        return item
+    private fun notifyItemChanged() {
+        // The revision invalidates database-backed views; rows are not retained in memory.
+        _revision.value++
     }
 
     private fun Cursor.toExpense() = ExpenseTransaction(
@@ -778,7 +1306,7 @@ class NotificationStore(context: Context) {
     private fun Cursor.getLongOrNull(name: String): Long? =
         getColumnIndex(name).takeIf { it >= 0 && !isNull(it) }?.let { getLong(it) }
 
-    private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+    private class Db(context: Context, name: String) : SQLiteOpenHelper(context, name, null, DB_VERSION) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 """
@@ -814,6 +1342,7 @@ class NotificationStore(context: Context) {
             db.execSQL("CREATE INDEX idx_notifications_state ON $TABLE(state)")
             db.execSQL("CREATE INDEX idx_notifications_category ON $TABLE(category)")
             db.execSQL("CREATE INDEX idx_notifications_source_removed ON $TABLE(is_removed_by_source)")
+            db.execSQL("CREATE INDEX idx_notifications_updated ON $TABLE(updated_at DESC, id DESC)")
 
             createExpenseTable(db)
             createSavedMediaTable(db)
@@ -835,6 +1364,9 @@ class NotificationStore(context: Context) {
             }
             if (oldVersion < 5) {
                 createSavedMediaTable(db)
+            }
+            if (oldVersion < 6) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_notifications_updated ON $TABLE(updated_at DESC, id DESC)")
             }
         }
 
@@ -889,10 +1421,24 @@ class NotificationStore(context: Context) {
 
     private companion object {
         const val DB_NAME = "notiflow.db"
-        const val DB_VERSION = 5
+        const val DB_VERSION = 6
         const val TABLE = "notifications"
         const val TABLE_EXPENSES = "expense_transactions"
         const val TABLE_SAVED_MEDIA = "saved_media"
+
+        private val SEARCH_TEXT = buildString {
+            append("(app_name || ' ' || package_name")
+            for (column in listOf("title", "body", "sender")) {
+                append(" || COALESCE(' ' || $column, '')")
+            }
+            append(" || ' ' || CASE category")
+            for (category in NotificationCategory.entries) {
+                append(" WHEN '${category.name}' THEN ${DatabaseUtils.sqlEscapeString(category.label)}")
+            }
+            append(" ELSE ${DatabaseUtils.sqlEscapeString(NotificationCategory.OTHER.label)} END)")
+        }
+        private val ASCII_SEARCH_CANDIDATE =
+            "(instr(lower($SEARCH_TEXT), ?) > 0 OR length(CAST($SEARCH_TEXT AS BLOB)) != length($SEARCH_TEXT))"
     }
 }
 

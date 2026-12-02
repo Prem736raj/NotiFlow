@@ -21,11 +21,13 @@ NotiFlow is an Android notification inbox focused on local-first notification hi
 - Quiet-source/category cancellation is restricted to final, high-confidence low-priority promotion/spam/social classifications and protects VIP, pinned, OTP, and payment signals.
 - OTP clipboard content is marked sensitive on supported Android versions, and OTP auto-copy is opt-in.
 - Android app backup is disabled with `android:allowBackup="false"`.
-- Optional app lock delegates to the device screen lock; NotiFlow stores no separate PIN or password.
+- Optional inbox app lock delegates to the device screen lock. Separate content protection stores a salted PIN hash for its in-app off flow.
 - Encrypted archive export can be restored into local notification history, VIP rules, and automation rules with duplicate-key protection; reminder schedules are not recreated.
 - Gradle wrapper files are committed.
 
 ### Partial or intentionally constrained
+
+- **Digital Wellbeing:** reports, limits, content protection and extras are implemented with acceptance work still in progress. Unlock/hour insights, a frozen weekly baseline, replacement-habit timers and English/Hindi presentation are described in [Module 6](docs/EXTRAS_MODULE.md). See the [Modules 3–6 evidence ledger](docs/WELLBEING_MODULES_3_6.md) for current test results and unresolved DNS, real-app and physical-device gates.
 
 - **Encrypted archive export:** v3 archives are password-protected and include notification fields, VIP rules, and automation rules. Restore is available in Settings and skips duplicate notification keys; derived expense rows are not included in the archive.
 - **Removed surface area:** the non-functional local AI/model path, Focus Mode, Smart Presets, voice reader, unwanted-cleanup prompt, and anti-revoke toggle have been deleted from the app rather than left as misleading toggles.
@@ -33,6 +35,8 @@ NotiFlow is an Android notification inbox focused on local-first notification hi
 ## Privacy model
 
 Notification content is stored locally in the app database. Classification uses deterministic on-device rules; there is no cloud inference fallback and no model download path. The privacy policy is available offline inside the app.
+
+Optional content protection adds a local DNS VPN and a separate browser Accessibility service. Allowed DNS queries go over authenticated TLS to Cloudflare; optional GitHub list downloads and a user-configured generic protection-disabled HTTPS webhook are separately disclosed. No notification content or usage history is sent. See [protection architecture and limitations](docs/PROTECTION_MODULE.md).
 
 Sensitive controls are opt-in where they create additional derived/exposed data:
 
@@ -50,7 +54,7 @@ Current build configuration:
 
 - `compileSdk`: 37
 - `targetSdk`: 37
-- `minSdk`: 24
+- `minSdk`: 26
 - Android Gradle Plugin: 9.4.0
 - Kotlin Compose plugin: 2.4.10
 - Gradle wrapper: 9.6.0

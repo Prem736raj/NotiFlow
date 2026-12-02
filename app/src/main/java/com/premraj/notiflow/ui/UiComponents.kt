@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.outlined.WorkOutline
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -77,6 +80,8 @@ import androidx.compose.ui.unit.sp
 import com.premraj.notiflow.data.NotificationCategory
 import com.premraj.notiflow.data.NotificationItem
 import com.premraj.notiflow.data.NotificationPriority
+import com.premraj.notiflow.data.NotificationState
+import com.premraj.notiflow.R
 import com.premraj.notiflow.intelligence.ActionExtractor
 import com.premraj.notiflow.intelligence.LocalIntelligence
 
@@ -146,7 +151,6 @@ fun NotificationCard(
         } else null
     }
 
-    val dark = LocalNotiFlowDarkTheme.current
     val cardBorder = if (selected) {
         BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
     } else if (isHighPriority) {
@@ -155,10 +159,10 @@ fun NotificationCard(
         BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     }
 
-    val containerColor = if (dark) {
-        if (isHighPriority) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.secondaryContainer
     } else {
-        if (isHighPriority) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainerLowest
+        MaterialTheme.colorScheme.surface
     }
 
     Card(
@@ -167,8 +171,8 @@ fun NotificationCard(
             .fillMaxWidth()
             .animateContentSize(),
         colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp, pressedElevation = 2.dp),
-        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 1.dp),
+        shape = MaterialTheme.shapes.medium,
         border = cardBorder
     ) {
         Row(
@@ -239,7 +243,7 @@ fun NotificationCard(
                         Spacer(Modifier.height(2.dp))
 
                         Text(
-                            text = item.displayTitle,
+                            text = visibleTitle(item, hideSensitive, extractedOtp != null),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 letterSpacing = (-0.2).sp
                             ),
@@ -263,16 +267,14 @@ fun NotificationCard(
                 Spacer(Modifier.height(10.dp))
 
                 Text(
-                    text = visibleBody(item, hideSensitive),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        lineHeight = 20.sp
-                    ),
+                    text = visibleBody(item, hideSensitive, extractedOtp != null),
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                if (extractedOtp != null) {
+                if (!hideSensitive && extractedOtp != null) {
                     Spacer(Modifier.height(10.dp))
                     val displayOtp = remember(extractedOtp) {
                         if (extractedOtp.length in listOf(6, 8)) {
@@ -322,7 +324,7 @@ fun NotificationCard(
                     }
                 }
 
-                if (paymentAmount != null && extractedOtp == null) {
+                if (!hideSensitive && paymentAmount != null && extractedOtp == null) {
                     Spacer(Modifier.height(8.dp))
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -351,17 +353,12 @@ fun NotificationCard(
 
                 Spacer(Modifier.height(12.dp))
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) {
-                        Surface(
+                    Surface(
                             shape = RoundedCornerShape(100.dp),
                             color = categoryStyle.containerColor
                         ) {
@@ -385,7 +382,7 @@ fun NotificationCard(
                             }
                         }
 
-                        if (isHighPriority) {
+                        if (isHighPriority && !item.isVip) {
                             Surface(
                                 shape = RoundedCornerShape(100.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer
@@ -449,31 +446,67 @@ fun NotificationCard(
                                 }
                             }
                         }
+                }
+
+                    if (item.state == NotificationState.LATER && item.remindAt != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.reminder_requested_time,
+                                DateUtils.formatDateTime(
+                                    context, item.remindAt,
+                                    DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME
+                                )
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (!selectionMode && (isHighPriority || effectivePriority == NotificationPriority.LOW || item.priorityOverridden)) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Why: ${LocalIntelligence.priorityExplanation(item)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     if (!selectionMode && (onQuickRemind != null || onQuickDone != null || onQuickTogglePin != null)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
+                            itemVerticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (onQuickRemind != null) {
                                 Box {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                     Surface(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         IconButton(
-                                            onClick = { remindMenuExpanded = true },
-                                            modifier = Modifier.size(36.dp)
+                                            onClick = { onQuickRemind(System.currentTimeMillis() + 60 * 60 * 1000L) },
+                                            modifier = Modifier.size(48.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Schedule,
-                                                contentDescription = "Remind me",
+                                                contentDescription = "Remind in 1 hour",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
+                                    }
+                                    IconButton(
+                                        onClick = { remindMenuExpanded = true },
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.ArrowDropDown,
+                                            contentDescription = "Other reminder times and pin options",
+                                            modifier = Modifier.size(18.dp))
+                                    }
                                     }
                                     DropdownMenu(
                                         expanded = remindMenuExpanded,
@@ -486,12 +519,12 @@ fun NotificationCard(
                                             set(Calendar.HOUR_OF_DAY, 20)
                                             set(Calendar.MINUTE, 0)
                                             set(Calendar.SECOND, 0)
-                                            if (timeInMillis <= now + 30 * 60 * 1000) {
-                                                add(Calendar.HOUR_OF_DAY, 2)
+                                            if (timeInMillis <= now) {
+                                                add(Calendar.DAY_OF_YEAR, 1)
                                             }
                                         }
                                         DropdownMenuItem(
-                                            text = { Text("Tonight (8:00 PM)") },
+                                            text = { Text(if (tonightCal.get(Calendar.DAY_OF_YEAR) == cal.get(Calendar.DAY_OF_YEAR)) "Tonight (8:00 PM)" else "Next 8:00 PM") },
                                             onClick = {
                                                 remindMenuExpanded = false
                                                 onQuickRemind(tonightCal.timeInMillis)
@@ -541,7 +574,11 @@ fun NotificationCard(
                                                                 val customCal = Calendar.getInstance().apply {
                                                                     set(year, month, day, hour, minute, 0)
                                                                 }
-                                                                onQuickRemind(customCal.timeInMillis)
+                                                                if (customCal.timeInMillis > System.currentTimeMillis()) {
+                                                                    onQuickRemind(customCal.timeInMillis)
+                                                                } else {
+                                                                    android.widget.Toast.makeText(context, "Choose a future time", android.widget.Toast.LENGTH_SHORT).show()
+                                                                }
                                                             },
                                                             cal.get(Calendar.HOUR_OF_DAY),
                                                             cal.get(Calendar.MINUTE),
@@ -554,26 +591,12 @@ fun NotificationCard(
                                                 ).show()
                                             }
                                         )
-                                    }
-                                }
-                            }
-
-                            if (onQuickTogglePin != null) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (item.pinned) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    IconButton(
-                                        onClick = onQuickTogglePin,
-                                        modifier = Modifier.size(36.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.PushPin,
-                                            contentDescription = if (item.pinned) "Unpin" else "Pin",
-                                            tint = if (item.pinned) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        if (onQuickTogglePin != null) {
+                                            DropdownMenuItem(
+                                                text = { Text(if (item.pinned) "Unpin notification" else "Pin notification") },
+                                                onClick = { remindMenuExpanded = false; onQuickTogglePin() }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -582,11 +605,11 @@ fun NotificationCard(
                                 Surface(
                                     shape = CircleShape,
                                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     IconButton(
                                         onClick = onQuickDone,
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.CheckCircle,
@@ -599,7 +622,6 @@ fun NotificationCard(
                             }
                         }
                     }
-                }
             }
         }
     }
@@ -708,7 +730,7 @@ fun EmptyState(
         Spacer(Modifier.height(8.dp))
         Text(
             text = message,
-            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
@@ -728,11 +750,20 @@ fun copyOtpToClipboard(context: Context, code: String) {
     Toast.makeText(context, "Verification code copied to clipboard", Toast.LENGTH_SHORT).show()
 }
 
-fun visibleBody(item: NotificationItem, hideSensitive: Boolean): String {
+fun visibleTitle(item: NotificationItem, hideSensitive: Boolean, containsOtp: Boolean = false): String {
+    if (!hideSensitive) return item.displayTitle
+    return when (com.premraj.notiflow.intelligence.sensitivePreviewKind(item, containsOtp)) {
+        com.premraj.notiflow.intelligence.SensitivePreviewKind.VERIFICATION -> "Verification alert"
+        com.premraj.notiflow.intelligence.SensitivePreviewKind.FINANCIAL -> "Financial alert"
+        else -> item.displayTitle
+    }
+}
+
+fun visibleBody(item: NotificationItem, hideSensitive: Boolean, containsOtp: Boolean = false): String {
     if (!hideSensitive) return item.displayBody
-    return when (item.category) {
-        NotificationCategory.OTP -> "Verification content hidden"
-        NotificationCategory.PAYMENT -> "Financial notification preview hidden"
+    return when (com.premraj.notiflow.intelligence.sensitivePreviewKind(item, containsOtp)) {
+        com.premraj.notiflow.intelligence.SensitivePreviewKind.VERIFICATION -> "Verification content hidden"
+        com.premraj.notiflow.intelligence.SensitivePreviewKind.FINANCIAL -> "Financial notification preview hidden"
         else -> item.displayBody
     }
 }

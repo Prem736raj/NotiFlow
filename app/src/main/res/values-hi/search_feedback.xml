@@ -1,0 +1,14 @@
+<resources>
+    <string name="search_clear_filters">फ़िल्टर हटाएँ</string>
+    <string name="search_failed_title">खोज उपलब्ध नहीं है</string>
+    <string name="search_failed_body">सेव किए गए नोटिफ़िकेशन खोजे नहीं जा सके। दोबारा कोशिश करें।</string>
+    <string name="search_more_failed">और परिणाम लोड नहीं हो सके। खोज फिर से करें।</string>
+    <string name="search_apps_failed">ऐप फ़िल्टर रीफ़्रेश नहीं हो सके। खोज के अन्य नियंत्रण उपलब्ध हैं।</string>
+    <string name="search_try_again">दोबारा कोशिश करें</string>
+    <string name="search_no_matches">कोई परिणाम नहीं मिला</string>
+    <string name="search_no_matches_help">दूसरी खोज आज़माएँ या फ़िल्टर हटाएँ। “yesterday” या “payment” जैसे शब्द भी फ़िल्टर का काम कर सकते हैं।</string>
+    <string name="search_empty_title">कोई नोटिफ़िकेशन सेव नहीं है</string>
+    <string name="search_empty_help">नोटिफ़िकेशन एक्सेस चालू होने पर नए योग्य नोटिफ़िकेशन यहाँ आ सकते हैं।</string>
+    <string name="search_active_filters">चुने हुए फ़िल्टर: %1$s</string>
+    <string name="search_clear_everything">खोज और फ़िल्टर हटाएँ</string>
+</resources>

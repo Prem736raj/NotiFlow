@@ -138,6 +138,54 @@ class ActionExtractorTest {
         assertEquals(45, calendar.get(Calendar.MINUTE))
     }
 
+    @Test
+    fun calendarActionIgnoresDateEmbeddedInTrackingUrl() {
+        val actions = ActionExtractor.extract(item("Track at https://example.com/orders/2026-11-20/status"))
+        assertFalse(actions.any { it is SmartAction.AddCalendar })
+    }
+
+    @Test
+    fun calendarActionUsesTimeAdjacentToEventDate() {
+        val actions = ActionExtractor.extract(item("Support hours 18:00. Meeting on 30 Nov 2026 at 09:30"))
+        val calendar = Calendar.getInstance().apply {
+            timeInMillis = actions.filterIsInstance<SmartAction.AddCalendar>().single().startAt
+        }
+        assertEquals(9, calendar.get(Calendar.HOUR_OF_DAY))
+        assertEquals(30, calendar.get(Calendar.MINUTE))
+    }
+
+    @Test
+    fun invalidCalendarDateDoesNotProduceAction() {
+        val actions = ActionExtractor.extract(item("Appointment on 31/02/2027 at 9am"))
+        assertFalse(actions.any { it is SmartAction.AddCalendar })
+    }
+
+    @Test
+    fun webLinkKeepsValidHttpsQueryAndTrimsSentencePunctuation() {
+        val actions = ActionExtractor.extract(item("Track here: https://example.com/track?id=12&step=2."))
+        assertEquals("https://example.com/track?id=12&step=2", actions.filterIsInstance<SmartAction.OpenUrl>().single().url)
+    }
+
+    @Test
+    fun webLinkRejectsUserInfoAndMalformedUrls() {
+        val suspicious = ActionExtractor.extract(item("https://trusted.example@other.example/login"))
+        assertFalse(suspicious.any { it is SmartAction.OpenUrl })
+
+        val malformed = ActionExtractor.extract(item("https://example.com/%ZZ"))
+        assertFalse(malformed.any { it is SmartAction.OpenUrl })
+
+        val validAfterInvalid = ActionExtractor.extract(item("https://trusted.example@other.example then https://safe.example/path"))
+        assertEquals("https://safe.example/path", validAfterInvalid.filterIsInstance<SmartAction.OpenUrl>().single().url)
+    }
+
+    @Test
+    fun webLinkDoesNotOfferNonWebSchemesOrHtmlFragments() {
+        assertFalse(ActionExtractor.extract(item("javascript:alert(1) file:///secrets"))
+            .any { it is SmartAction.OpenUrl })
+        assertEquals("https://safe.example/path", ActionExtractor.extract(item("<https://safe.example/path>"))
+            .filterIsInstance<SmartAction.OpenUrl>().single().url)
+    }
+
     private fun item(body: String): NotificationItem = NotificationItem(
         id = 1L,
         notificationKey = "action-test",

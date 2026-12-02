@@ -1,15 +1,21 @@
 package com.premraj.notiflow.work
 
 import android.content.Context
+import android.app.NotificationManager
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.premraj.notiflow.data.PendingReminder
 import com.premraj.notiflow.data.UserPreferences
+import com.premraj.notiflow.util.NotificationChannels
+import com.premraj.notiflow.util.NotificationPosting
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class WorkScheduler(
     private val context: Context,
@@ -17,26 +23,82 @@ class WorkScheduler(
 ) {
     private val workManager get() = WorkManager.getInstance(context)
 
-    fun scheduleReminder(notificationId: Long, atMillis: Long) {
+    suspend fun scheduleReminder(notificationId: Long, atMillis: Long) {
+        enqueueReminder(notificationId, atMillis, ExistingWorkPolicy.REPLACE)
+    }
+
+    private suspend fun enqueueReminder(notificationId: Long, atMillis: Long, policy: ExistingWorkPolicy) = withContext(Dispatchers.IO) {
         val delay = (atMillis - System.currentTimeMillis()).coerceAtLeast(0L)
         val request = OneTimeWorkRequestBuilder<ReminderWorker>()
             .setInitialDelay(delay, TimeUnit.MILLISECONDS)
-            .setInputData(workDataOf(ReminderWorker.KEY_NOTIFICATION_ID to notificationId))
+            .setInputData(workDataOf(
+                ReminderWorker.KEY_NOTIFICATION_ID to notificationId,
+                ReminderWorker.KEY_REMINDER_AT to atMillis
+            ))
             .addTag(REMINDER_TAG)
+            .addTag(reminderVersionTag(notificationId, atMillis))
             .build()
         workManager.enqueueUniqueWork(
             "notiflow-reminder-$notificationId",
-            ExistingWorkPolicy.REPLACE,
+            policy,
             request
-        )
+        ).result.get(10, TimeUnit.SECONDS)
     }
+
+    /**
+     * Reconcile persisted reminders with WorkManager after startup or archive import.
+     * KEEP alone can preserve an obsolete time after a crash during rescheduling;
+     * unconditional REPLACE can cancel a worker already running at the correct time.
+     * A version tag identifies the exact due time without inspecting worker input.
+     */
+    suspend fun restorePendingReminders(items: Collection<PendingReminder>) = withContext(Dispatchers.IO) {
+        // Do not guess that no work exists if the query fails: REPLACE could
+        // cancel an already-running worker and cause duplicate delivery.
+        val activeVersions = workManager.getWorkInfosByTag(REMINDER_TAG).get(10, TimeUnit.SECONDS)
+            .asSequence()
+            .filterNot { it.state.isFinished }
+            .flatMap { it.tags.asSequence() }
+            .toSet()
+        items.forEach { item ->
+            if (reminderVersionTag(item.notificationId, item.remindAt) !in activeVersions) {
+                enqueueReminder(item.notificationId, item.remindAt, ExistingWorkPolicy.REPLACE)
+            }
+        }
+    }
+
+    private fun reminderVersionTag(notificationId: Long, atMillis: Long): String =
+        "notiflow-reminder-version-$notificationId-$atMillis"
 
     fun cancelReminder(notificationId: Long) {
         workManager.cancelUniqueWork("notiflow-reminder-$notificationId")
     }
 
-    fun cancelAllReminders() {
-        workManager.cancelAllWorkByTag(REMINDER_TAG)
+    /** Await deletion-related cancellation before reporting completion to the user. */
+    suspend fun cancelRemindersAndWait(notificationIds: Collection<Long>) = withContext(Dispatchers.IO) {
+        // Submit every cancellation before waiting, so one slow operation does
+        // not prevent cancellation requests for the other selected reminders.
+        val operations = notificationIds.distinct().map { id ->
+            workManager.cancelUniqueWork("notiflow-reminder-$id")
+        }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        operations.forEach { operation ->
+            val remaining = (deadline - System.nanoTime()).coerceAtLeast(0L)
+            operation.result.get(remaining, TimeUnit.NANOSECONDS)
+        }
+    }
+
+    suspend fun cancelAllRemindersAndWait() = withContext(Dispatchers.IO) {
+        workManager.cancelAllWorkByTag(REMINDER_TAG).result.get(10, TimeUnit.SECONDS)
+        Unit
+    }
+
+    /** Remove reminders already visible in the notification shade after history deletion. */
+    fun dismissPostedReminders(notificationIds: Collection<Long>? = null) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val ids = notificationIds?.mapTo(mutableSetOf()) { NotificationPosting.safeNotificationId(it, 10_000) }
+        manager.activeNotifications
+            .filter { it.notification.channelId == NotificationChannels.REMINDERS && (ids == null || it.id in ids) }
+            .forEach { manager.cancel(it.tag, it.id) }
     }
 
     fun scheduleDigest(updateExisting: Boolean = true) {

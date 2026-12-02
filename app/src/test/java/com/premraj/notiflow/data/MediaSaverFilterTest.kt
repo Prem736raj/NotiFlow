@@ -75,6 +75,14 @@ class MediaSaverFilterTest {
 
     @Test
     fun `scan result summary is user readable`() {
+        assertEquals(
+            "Saved 0 new file(s); 1 scan or copy operation(s) failed. Try scanning again.",
+            MediaScanResult(scanned = 1, failures = 1).summary
+        )
+        assertEquals(
+            "Saved 1500 new file(s). Scan limit reached; scan again for remaining items.",
+            MediaScanResult(scanned = 1501, saved = 1500, truncated = true).summary
+        )
         assertEquals("Media saving is off", MediaScanResult(disabled = true).summary)
         assertEquals(
             "Media saving needs photo and video permission",

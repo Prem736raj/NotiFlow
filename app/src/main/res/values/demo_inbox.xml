@@ -1,0 +1,26 @@
+<resources>
+    <string name="demo_intro_label">EXAMPLE INBOX</string>
+    <string name="demo_open">Try the demo inbox</string>
+    <string name="demo_title">Demo inbox</string>
+    <string name="demo_disclosure">These alerts are fictional. Practice changes disappear when you close this view. They do not affect your saved notifications or schedule real reminders.</string>
+    <string name="demo_search">Search examples</string>
+    <string name="demo_all">All examples</string>
+    <string name="demo_all_selected">All examples ✓</string>
+    <string name="demo_later">Later</string>
+    <string name="demo_later_selected">Later ✓</string>
+    <string name="demo_later_empty">Move an example to Later to see it here.</string>
+    <string name="demo_no_match">No examples match this search.</string>
+    <string name="demo_move_later">Move to Later</string>
+    <string name="demo_remove_later">Remove from Later</string>
+    <string name="demo_try_reminder">Try a practice reminder</string>
+    <string name="demo_reminder_set">Practice reminder selected · no alert will be sent</string>
+    <string name="demo_source_school">Example · School</string>
+    <string name="demo_title_school">Permission form due</string>
+    <string name="demo_body_school">Please return the signed form tomorrow.</string>
+    <string name="demo_source_delivery">Example · Delivery</string>
+    <string name="demo_title_delivery">Package arriving</string>
+    <string name="demo_body_delivery">Your delivery is expected this afternoon.</string>
+    <string name="demo_source_work">Example · Work</string>
+    <string name="demo_title_work">Meeting update</string>
+    <string name="demo_body_work">The project meeting starts at 3 PM.</string>
+</resources>

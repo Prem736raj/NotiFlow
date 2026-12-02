@@ -1,0 +1,26 @@
+<resources>
+    <string name="history_delete_title">इतिहास मिटाएँ</string>
+    <string name="history_delete_confirm_title">सभी सूचना इतिहास मिटाएँ?</string>
+    <string name="history_delete_explanation">इससे NotiFlow में डिवाइस पर सहेजी गई सभी सूचनाएँ और उनसे बने खर्च के रिकॉर्ड हमेशा के लिए मिट जाएँगे और उनके रिमाइंडर रद्द हो जाएँगे। सूचनाएँ सहेजना चालू रहेगा, इसलिए बाद में नई सूचनाएँ दिख सकती हैं। सहेजा गया मीडिया और मूल ऐप प्रभावित नहीं होंगे।</string>
+    <string name="history_delete_running">इतिहास मिटाया जा रहा है…</string>
+    <string name="history_delete_succeeded">इतिहास मिट गया। नई सूचनाएँ अभी भी सहेजी जा सकती हैं।</string>
+    <string name="history_delete_failed">इतिहास पूरी तरह नहीं मिट पाया। कुछ डेटा या रिमाइंडर पहले ही हट चुके हो सकते हैं; कृपया फिर कोशिश करें।</string>
+    <string name="history_delete_already_running">इतिहास मिटाने का पिछला काम अभी चल रहा है। उसके पूरा होने की प्रतीक्षा करें, फिर इतिहास जाँचें और ज़रूरत हो तो दोबारा कोशिश करें।</string>
+    <string name="history_delete_button">NotiFlow का सारा इतिहास मिटाएँ</string>
+    <string name="history_delete_all">सब मिटाएँ</string>
+    <string name="history_deleting">मिटाया जा रहा है…</string>
+    <string name="history_ok">ठीक है</string>
+    <string name="history_cancel">रद्द करें</string>
+    <string name="history_restore_conflict">इतिहास मिटाने का काम चल रहा है या इस बहाली से पहले शुरू हुआ था। उसके पूरा होने की प्रतीक्षा करें, फिर आर्काइव बहाल करना चाहें तो दोबारा कोशिश करें।</string>
+    <string name="history_restore_partial">बहाली पूरी नहीं हुई। कुछ आइटम या नियम पहले ही आयात हो चुके हो सकते हैं; अपना इनबॉक्स जाँचें और दोबारा कोशिश करें।</string>
+    <string name="history_selected_title">%1$d सेव किए नोटिफ़िकेशन मिटाएँ?</string>
+    <string name="history_selected_explanation">चुनी हुई एंट्री और उनसे जुड़े खर्च रिकॉर्ड NotiFlow से हमेशा के लिए मिट जाएँगे और उनके रिमाइंडर रद्द हो जाएँगे। स्रोत ऐप और उनके नोटिफ़िकेशन प्रभावित नहीं होंगे। इसे वापस नहीं लिया जा सकता।</string>
+    <string name="history_selected_failure">मिटाने की प्रक्रिया पूरी नहीं हो सकी। कुछ एंट्री या रिमाइंडर पहले ही हट गए हो सकते हैं। दोबारा कोशिश करने से पहले यह विंडो बंद करके हिस्ट्री जाँचें।</string>
+    <string name="history_selected_delete">NotiFlow से मिटाएँ</string>
+    <string name="history_selected_deleted">%1$d सेव किए नोटिफ़िकेशन मिटाए गए</string>
+    <string name="history_single_title">NotiFlow हिस्ट्री से मिटाएँ?</string>
+    <string name="history_single_explanation">यह सेव की हुई एंट्री और उससे जुड़ा खर्च रिकॉर्ड NotiFlow से हमेशा के लिए मिट जाएगा और उसका रिमाइंडर रद्द हो जाएगा। स्रोत ऐप और उसके नोटिफ़िकेशन प्रभावित नहीं होंगे। इसे वापस नहीं लिया जा सकता।</string>
+    <string name="history_single_action">NotiFlow से मिटाएँ</string>
+    <string name="history_single_failure">मिटाने की प्रक्रिया पूरी नहीं हो सकी। यह एंट्री या इसका रिमाइंडर पहले ही हट गया हो सकता है। दोबारा कोशिश करने से पहले हिस्ट्री जाँचें।</string>
+    <string name="history_check_history">हिस्ट्री जाँचें</string>
+</resources>

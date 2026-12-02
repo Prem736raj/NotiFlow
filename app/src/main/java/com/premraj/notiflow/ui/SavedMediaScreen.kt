@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -27,7 +26,6 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PlayCircle
@@ -40,8 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +52,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.premraj.notiflow.data.SavedMedia
+import com.premraj.notiflow.R
 import com.premraj.notiflow.data.SavedMediaKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -80,7 +79,6 @@ fun SavedMediaScreen(
 ) {
     val context = LocalContext.current
     val media by viewModel.savedMedia.collectAsStateWithLifecycle()
-    val stats by viewModel.savedMediaStats.collectAsStateWithLifecycle()
     val message = viewModel.mediaScanMessage.collectAsStateWithLifecycle().value
     var clearConfirm by remember { mutableStateOf(false) }
 
@@ -90,39 +88,14 @@ fun SavedMediaScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
     ) {
-        TopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = MaterialTheme.colorScheme.background
-            ),
-            navigationIcon = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
+        ScreenBar(stringResource(R.string.media_saved_title), onBack) {
+            if (media.isNotEmpty()) {
+                TextButton(onClick = { clearConfirm = true }) {
+                    Text(stringResource(R.string.media_saved_delete_all))
                 }
-            },
-            title = {
-                Column {
-                    Text(
-                        "Saved media",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        if (stats.first == 0) "No WhatsApp media saved yet" else "${stats.first} files · private copies only",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            actions = {
-                TextButton(
-                    enabled = media.isNotEmpty(),
-                    onClick = { clearConfirm = true }
-                ) { Text("Clear all") }
             }
-        )
+        }
 
         message?.let {
             Text(
@@ -138,7 +111,7 @@ fun SavedMediaScreen(
                 onDismissRequest = { clearConfirm = false },
                 title = { Text("Delete all saved media?") },
                 text = {
-                    Text("This permanently removes every private photo/video copy inside NotiFlow. The originals in WhatsApp's folders are untouched.")
+                    Text(stringResource(R.string.media_delete_all_explanation))
                 },
                 confirmButton = {
                     TextButton(
@@ -156,35 +129,20 @@ fun SavedMediaScreen(
         }
 
         if (media.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    Icons.Outlined.Image,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(56.dp)
-                )
-                Text(
-                    "Photos and videos you receive on WhatsApp will appear here as private on-device copies.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    "View-once photos and videos cannot be saved. WhatsApp keeps them outside shared storage, and no app can reach them.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    textAlign = TextAlign.Center
-                )
-            }
+            EmptyState(
+                stringResource(R.string.media_saved_empty),
+                stringResource(R.string.media_saved_empty_description),
+                Icons.Outlined.Image
+            )
         } else {
+            Text(
+                stringResource(R.string.media_saved_description),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 110.dp),
+                columns = GridCells.Adaptive(minSize = if (LocalDensity.current.fontScale >= 1.5f) 160.dp else 124.dp),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -198,7 +156,7 @@ fun SavedMediaScreen(
                         item = item,
                         dateLabel = dateFormat.format(Date(item.capturedAt)),
                         onClick = { openSavedMedia(context, item) },
-                        onDelete = { viewModel.deleteSavedMedia(item.id, item.savedPath) },
+                        onDelete = { viewModel.deleteSavedMedia(item.id) },
                         onOpenLinked = onOpenLinked
                     )
                 }

@@ -12,6 +12,12 @@ import com.premraj.notiflow.data.UserPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.BufferedOutputStream
+import java.util.Base64
+import javax.crypto.CipherOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
@@ -24,6 +30,15 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+class PreparedArchive internal constructor(
+    internal val root: JSONObject,
+    val version: Int,
+    val createdAt: Long?,
+    val notificationCount: Int,
+    val vipRuleCount: Int,
+    val automationRuleCount: Int
+)
+
 object BackupExporter {
 
     private const val GCM_TAG_LENGTH = 128
@@ -34,6 +49,9 @@ object BackupExporter {
     private const val MAX_ITERATIONS = 1_000_000
     private const val KEY_LENGTH = 256
     private const val HEADER_LENGTH = 8
+    // Base64 archive size, including the encrypted envelope. Limit both creation and
+    // restore so this version never creates an archive it cannot read back.
+    internal const val MAX_ARCHIVE_BYTES = 32 * 1024 * 1024
     private val HEADER_MAGIC = byteArrayOf('N'.code.toByte(), 'F'.code.toByte(), 'B'.code.toByte(), 2)
 
     fun exportExpensesToCsv(transactions: List<ExpenseTransaction>): String {
@@ -70,6 +88,23 @@ object BackupExporter {
     class WeakPasswordException(message: String = "Passphrase must be at least 12 characters long") : IllegalArgumentException(message)
     class CorruptArchiveException(message: String, cause: Throwable? = null) : IllegalArgumentException(message, cause)
     class InvalidPasswordException(message: String = "Incorrect passphrase for encrypted archive", cause: Throwable? = null) : SecurityException(message, cause)
+    class ArchiveTooLargeException : IllegalArgumentException("Archive exceeds the 32 MiB limit. To create a smaller archive, reduce stored history.")
+
+    internal fun readArchive(input: InputStream, maxBytes: Int = MAX_ARCHIVE_BYTES): String {
+        require(maxBytes >= 0)
+        val output = ByteArrayOutputStream(minOf(maxBytes, 8192))
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val count = input.read(buffer, 0, minOf(buffer.size.toLong(), maxBytes.toLong() - total + 1).toInt())
+            if (count == -1) break
+            if (count == 0) continue
+            if (count > maxBytes - total) throw ArchiveTooLargeException()
+            output.write(buffer, 0, count)
+            total += count
+        }
+        return output.toString(Charsets.UTF_8.name())
+    }
 
     fun createEncryptedBackup(
         notifications: List<NotificationItem>,
@@ -107,31 +142,7 @@ object BackupExporter {
 
         val notifArray = JSONArray()
         notifications.forEach { item ->
-            val obj = JSONObject()
-            obj.put("id", item.id)
-            obj.put("notification_key", item.notificationKey)
-            obj.put("package", item.packageName)
-            obj.put("app_name", item.appName)
-            obj.put("title", item.title.orEmpty())
-            obj.put("body", item.body.orEmpty())
-            obj.put("sender", item.sender.orEmpty())
-            obj.put("posted_at", item.postedAt)
-            obj.put("updated_at", item.updatedAt)
-            obj.put("removed_at", item.removedAt ?: JSONObject.NULL)
-            obj.put("is_active", item.isActiveOnSystem)
-            obj.put("category", item.category.name)
-            obj.put("priority", item.priority.name)
-            obj.put("confidence", item.confidence)
-            obj.put("category_overridden", item.categoryOverridden)
-            obj.put("priority_overridden", item.priorityOverridden)
-            obj.put("state", item.state.name)
-            obj.put("remind_at", item.remindAt ?: JSONObject.NULL)
-            obj.put("pinned", item.pinned)
-            obj.put("is_vip", item.isVip)
-            obj.put("read", item.read)
-            obj.put("amount_hint", item.amountHint ?: JSONObject.NULL)
-            obj.put("is_removed_by_source", item.isRemovedBySource)
-            notifArray.put(obj)
+            notifArray.put(notificationJson(item))
         }
         root.put("notifications", notifArray)
 
@@ -155,8 +166,35 @@ object BackupExporter {
         return encrypt(jsonString, password)
     }
 
+    private fun notificationJson(item: NotificationItem) = JSONObject().apply {
+        put("id", item.id)
+        put("notification_key", item.notificationKey)
+        put("package", item.packageName)
+        put("app_name", item.appName)
+        put("title", item.title.orEmpty())
+        put("body", item.body.orEmpty())
+        put("sender", item.sender.orEmpty())
+        put("posted_at", item.postedAt)
+        put("updated_at", item.updatedAt)
+        put("removed_at", item.removedAt ?: JSONObject.NULL)
+        put("is_active", item.isActiveOnSystem)
+        put("category", item.category.name)
+        put("priority", item.priority.name)
+        put("confidence", item.confidence)
+        put("category_overridden", item.categoryOverridden)
+        put("priority_overridden", item.priorityOverridden)
+        put("state", item.state.name)
+        put("remind_at", item.remindAt ?: JSONObject.NULL)
+        put("pinned", item.pinned)
+        put("is_vip", item.isVip)
+        put("read", item.read)
+        put("amount_hint", item.amountHint ?: JSONObject.NULL)
+        put("is_removed_by_source", item.isRemovedBySource)
+    }
+
     fun decryptBackup(encryptedPayload: String, password: String): Result<JSONObject> = runCatching {
         if (password.isBlank()) throw WeakPasswordException("Passphrase cannot be blank")
+        if (encryptedPayload.length > MAX_ARCHIVE_BYTES) throw ArchiveTooLargeException()
         val jsonString = try {
             decrypt(encryptedPayload, password)
         } catch (e: javax.crypto.AEADBadTagException) {
@@ -171,13 +209,93 @@ object BackupExporter {
 
         try {
             val root = JSONObject(jsonString)
-            val version = root.optInt("version", 1)
-            if (version > 3) {
-                throw CorruptArchiveException("Unsupported archive version: $version")
-            }
+            validateArchive(root)
             root
         } catch (e: org.json.JSONException) {
             throw CorruptArchiveException("Malformed JSON in decrypted archive", e)
+        }
+    }
+
+    /** Decrypt and validate once; the confirmed restore uses these exact contents. */
+    fun prepareArchive(encryptedPayload: String, password: String): PreparedArchive {
+        val root = decryptBackup(encryptedPayload, password).getOrThrow()
+        return PreparedArchive(
+            root = root,
+            version = root.optInt("version", 1),
+            createdAt = (root.opt("created_at") as? Number)?.toLong()?.takeIf { it > 0L },
+            notificationCount = root.getJSONArray("notifications").length(),
+            vipRuleCount = root.optJSONArray("vip_rules")?.length() ?: 0,
+            automationRuleCount = root.optJSONArray("automation_rules")?.length() ?: 0
+        )
+    }
+
+    private fun validateArchive(root: JSONObject) {
+        fun invalid(): Nothing = throw CorruptArchiveException("Archive contents are invalid or incomplete")
+        fun optionalTimestamp(item: JSONObject, key: String) {
+            if (!item.has(key) || item.isNull(key)) return
+            val value = item.opt(key) as? Number ?: invalid()
+            val number = value.toDouble()
+            if (!number.isFinite() || number < 1.0 || number >= Long.MAX_VALUE.toDouble() ||
+                number != value.toLong().toDouble()
+            ) invalid()
+        }
+        fun optionalBoolean(item: JSONObject, key: String) {
+            if (item.has(key) && !item.isNull(key) && item.opt(key) !is Boolean) invalid()
+        }
+        fun optionalString(item: JSONObject, key: String) {
+            if (item.has(key) && !item.isNull(key) && item.opt(key) !is String) invalid()
+        }
+        fun optionalNumber(item: JSONObject, key: String, fitsFloat: Boolean = false) {
+            if (!item.has(key) || item.isNull(key)) return
+            val value = (item.opt(key) as? Number)?.toDouble() ?: invalid()
+            if (!value.isFinite() || (fitsFloat && !value.toFloat().isFinite())) invalid()
+        }
+        val versionValue = if (root.has("version")) root.opt("version") else 1
+        val version = (versionValue as? Number)?.toDouble() ?: invalid()
+        if (version !in 1.0..3.0 || version % 1.0 != 0.0) invalid()
+        if (version == 3.0 && root.has("format") && root.opt("format") != "notiflow-archive-v3") invalid()
+
+        val notifications = root.optJSONArray("notifications") ?: invalid()
+        if (root.has("item_count")) {
+            val count = (root.opt("item_count") as? Number)?.toDouble() ?: invalid()
+            if (count != notifications.length().toDouble()) invalid()
+        }
+        for (index in 0 until notifications.length()) {
+            val item = notifications.optJSONObject(index) ?: invalid()
+            val posted = item.opt("posted_at") as? Number ?: invalid()
+            if (!posted.toDouble().isFinite() || posted.toDouble() >= Long.MAX_VALUE.toDouble() ||
+                posted.toLong() <= 0 || posted.toDouble() != posted.toLong().toDouble()
+            ) invalid()
+            listOf("updated_at", "removed_at", "remind_at").forEach { optionalTimestamp(item, it) }
+            listOf("notification_key", "package", "app_name", "title", "body", "sender")
+                .forEach { optionalString(item, it) }
+            optionalNumber(item, "confidence", fitsFloat = true)
+            optionalNumber(item, "amount_hint")
+            listOf("category_overridden", "priority_overridden", "pinned", "is_vip", "read", "is_removed_by_source")
+                .forEach { optionalBoolean(item, it) }
+            if (item.has("state") && !item.isNull("state") &&
+                enumOrNull<NotificationState>(item.opt("state") as? String) == null) invalid()
+            if (item.has("priority") && !item.isNull("priority") &&
+                enumOrNull<NotificationPriority>(item.opt("priority") as? String) == null) invalid()
+            if (item.has("category") && !item.isNull("category") &&
+                enumOrNull<NotificationCategory>(item.opt("category") as? String) == null) invalid()
+        }
+        if (root.has("vip_rules")) {
+            val rules = root.optJSONArray("vip_rules") ?: invalid()
+            for (index in 0 until rules.length()) {
+                if ((rules.opt(index) as? String).isNullOrBlank()) invalid()
+            }
+        }
+        if (root.has("automation_rules")) {
+            val rules = root.optJSONArray("automation_rules") ?: invalid()
+            for (index in 0 until rules.length()) {
+                val rule = rules.optJSONObject(index) ?: invalid()
+                if ((rule.opt("keyword") as? String).isNullOrBlank() ||
+                    enumOrNull<AutomationAction>(rule.opt("action") as? String) == null
+                ) invalid()
+                optionalBoolean(rule, "enabled")
+                listOf("id", "package").forEach { optionalString(rule, it) }
+            }
         }
     }
 
@@ -186,9 +304,9 @@ object BackupExporter {
         return buildList {
             for (index in 0 until array.length()) {
                 val obj = array.optJSONObject(index) ?: continue
-                val packageName = obj.optString("package").ifBlank { "unknown" }
+                val packageName = obj.optionalText("package") ?: "unknown"
                 val postedAt = obj.optLong("posted_at", 0L).takeIf { it > 0L } ?: continue
-                val key = obj.optString("notification_key").ifBlank {
+                val key = obj.optionalText("notification_key") ?: run {
                     "restored:$packageName:$postedAt:$index"
                 }
                 add(
@@ -196,10 +314,10 @@ object BackupExporter {
                         id = 0L,
                         notificationKey = key,
                         packageName = packageName,
-                        appName = obj.optString("app_name").ifBlank { packageName },
-                        title = obj.optString("title").takeIf { it.isNotBlank() },
-                        body = obj.optString("body").takeIf { it.isNotBlank() },
-                        sender = obj.optString("sender").takeIf { it.isNotBlank() },
+                        appName = obj.optionalText("app_name") ?: packageName,
+                        title = obj.optionalText("title"),
+                        body = obj.optionalText("body"),
+                        sender = obj.optionalText("sender"),
                         postedAt = postedAt,
                         updatedAt = obj.optLong("updated_at", postedAt),
                         removedAt = obj.nullableLong("removed_at"),
@@ -245,10 +363,10 @@ object BackupExporter {
                 }.getOrNull() ?: continue
                 add(
                     AutomationRule(
-                        id = obj.optString("id").takeIf { it.isNotBlank() }
+                        id = obj.optionalText("id")
                             ?: "restored-rule-$index",
                         keyword = keyword,
-                        packageName = obj.optString("package").takeIf { it.isNotBlank() },
+                        packageName = obj.optionalText("package"),
                         action = action,
                         enabled = obj.optBoolean("enabled", true)
                     )
@@ -259,6 +377,9 @@ object BackupExporter {
 
     private inline fun <reified T : Enum<T>> enumOrNull(value: String?): T? =
         value?.takeIf { it.isNotBlank() }?.let { runCatching { enumValueOf<T>(it) }.getOrNull() }
+
+    private fun JSONObject.optionalText(key: String): String? =
+        (opt(key) as? String)?.takeIf { it.isNotBlank() }
 
     private fun JSONObject.nullableLong(key: String): Long? =
         if (isNull(key)) null else optLong(key)
@@ -288,7 +409,86 @@ object BackupExporter {
         return writeEncryptedBackupToFile(context, encrypted, fileName)
     }
 
+    /** Write the v3 JSON directly through AES-GCM and Base64; never stage plaintext on disk. */
+    internal fun writeStreamingBackup(
+        file: File,
+        notifications: Sequence<NotificationItem>,
+        notificationCount: Int,
+        vipRules: Set<String>,
+        automationRules: List<AutomationRule>,
+        password: String,
+        maxBytes: Int = MAX_ARCHIVE_BYTES
+    ) {
+        try {
+            if (password.length < MIN_PASSWORD_LENGTH) throw WeakPasswordException()
+            require(notificationCount >= 0 && maxBytes >= 0)
+            val salt = ByteArray(SALT_LENGTH).also { SecureRandom().nextBytes(it) }
+            val iv = ByteArray(IV_LENGTH).also { SecureRandom().nextBytes(it) }
+            val keySpec = PBEKeySpec(password.toCharArray(), salt, ITERATIONS, KEY_LENGTH)
+            val key = try {
+                SecretKeySpec(SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(keySpec).encoded, "AES")
+            } finally {
+                keySpec.clearPassword()
+            }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
+                init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_LENGTH, iv))
+            }
+            BufferedOutputStream(file.outputStream()).use { raw ->
+                val limited = object : OutputStream() {
+                    private var written = 0L
+                    override fun write(value: Int) {
+                        if (written + 1 > maxBytes) throw ArchiveTooLargeException()
+                        raw.write(value)
+                        written++
+                    }
+                    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                        if (written + length > maxBytes) throw ArchiveTooLargeException()
+                        raw.write(bytes, offset, length)
+                        written += length
+                    }
+                    override fun flush() = raw.flush()
+                }
+                Base64.getEncoder().wrap(limited).use { encoded ->
+                    encoded.write(HEADER_MAGIC)
+                    encoded.write(ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt(ITERATIONS).array())
+                    encoded.write(salt)
+                    encoded.write(iv)
+                    CipherOutputStream(encoded, cipher).bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write("{\"version\":3,\"format\":\"notiflow-archive-v3\",\"app_version\":\"0.1.0\",\"item_count\":$notificationCount,\"created_at\":${System.currentTimeMillis()},\"notifications\":[")
+                        var count = 0
+                        for (item in notifications) {
+                            if (count++ > 0) writer.write(",")
+                            writer.write(notificationJson(item).toString())
+                        }
+                        check(count == notificationCount) { "Notification snapshot changed during export" }
+                        writer.write("],\"vip_rules\":")
+                        writer.write(JSONArray(vipRules.toList()).toString())
+                        writer.write(",\"automation_rules\":")
+                        val rules = JSONArray()
+                        automationRules.forEach { rule ->
+                            rules.put(JSONObject().apply {
+                                put("id", rule.id)
+                                put("keyword", rule.keyword)
+                                put("package", rule.packageName.orEmpty())
+                                put("action", rule.action.name)
+                                put("enabled", rule.enabled)
+                            })
+                        }
+                        writer.write(rules.toString())
+                        writer.write("}")
+                    }
+                }
+            }
+        } catch (failure: Throwable) {
+            file.delete()
+            throw failure
+        }
+    }
+
     private fun encrypt(plainText: String, password: String): String {
+        val plainBytes = plainText.toByteArray(Charsets.UTF_8)
+        val envelopeBytes = HEADER_LENGTH.toLong() + SALT_LENGTH + IV_LENGTH + plainBytes.size + GCM_TAG_LENGTH / 8
+        if (((envelopeBytes + 2) / 3) * 4 > MAX_ARCHIVE_BYTES) throw ArchiveTooLargeException()
         val salt = ByteArray(SALT_LENGTH).also { SecureRandom().nextBytes(it) }
         val iv = ByteArray(IV_LENGTH).also { SecureRandom().nextBytes(it) }
 
@@ -298,7 +498,7 @@ object BackupExporter {
 
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_LENGTH, iv))
-        val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
+        val cipherText = cipher.doFinal(plainBytes)
 
         val combined = ByteArray(HEADER_LENGTH + salt.size + iv.size + cipherText.size)
         System.arraycopy(HEADER_MAGIC, 0, combined, 0, HEADER_MAGIC.size)

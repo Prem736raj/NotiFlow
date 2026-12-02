@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/wellbeing_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="16dp" android:background="@drawable/widget_background">
+    <TextView android:id="@+id/wellbeing_widget_name" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/wb_widget_name" android:textColor="#FFBFC6FF" android:textSize="14sp" />
+    <TextView android:id="@+id/wellbeing_widget_total" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/wb_widget_time" android:textColor="#FFFFFF" android:textSize="22sp" />
+    <TextView android:id="@+id/wellbeing_widget_shorts" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/wb_widget_videos" android:textColor="#FFFFFF" android:textSize="16sp" />
+    <TextView android:id="@+id/wellbeing_widget_updated" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/wb_widget_open" android:textColor="#FFBFC6FF" android:textSize="12sp" />
+</LinearLayout>

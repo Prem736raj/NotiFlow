@@ -1,0 +1,53 @@
+INSTRUMENTATION_STATUS: class=com.premraj.notiflow.data.HistoryScaleInstrumentedTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+com.premraj.notiflow.data.HistoryScaleInstrumentedTest:
+INSTRUMENTATION_STATUS: test=measureSyntheticHistory
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: scale=rows=10000 operation=now_first_page warm_ms=26.1,32.2,78.5 process_pss_kib=166772
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=10000 operation=all_first_page warm_ms=24.4,39.7,27.9 process_pss_kib=166920
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=10000 operation=search_common warm_ms=129.8,126.3,203.1 process_pss_kib=167560
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=10000 operation=search_sparse warm_ms=1318.6,1006.6,710.8 process_pss_kib=163701
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=10000 operation=search_no_match warm_ms=475.5,465.7,503.2 process_pss_kib=165814
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=now_first_page warm_ms=54.5,37.3,45.6 process_pss_kib=165331
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=all_first_page warm_ms=26.8,21.0,21.2 process_pss_kib=165451
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_common warm_ms=5.9,7.8,5.6 process_pss_kib=165711
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_sparse warm_ms=1403.7,1360.5,1317.2 process_pss_kib=168725
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_no_match warm_ms=1621.9,1351.6,1436.6 process_pss_kib=168343
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=100000 operation=now_first_page warm_ms=52.4,54.7,51.0 process_pss_kib=169571
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=100000 operation=all_first_page warm_ms=52.8,53.0,45.1 process_pss_kib=169695
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=100000 operation=search_common warm_ms=13.0,20.6,17.7 process_pss_kib=167079
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=100000 operation=search_sparse warm_ms=1401.2,1106.5,1114.7 process_pss_kib=167851
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=100000 operation=search_no_match warm_ms=2775.2,3176.7,3568.8 process_pss_kib=167046
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=com.premraj.notiflow.data.HistoryScaleInstrumentedTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=measureSyntheticHistory
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 51.135
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

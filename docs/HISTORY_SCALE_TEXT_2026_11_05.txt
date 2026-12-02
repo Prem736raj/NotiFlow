@@ -1,0 +1,45 @@
+INSTRUMENTATION_STATUS: class=com.premraj.notiflow.data.HistoryScaleInstrumentedTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=
+com.premraj.notiflow.data.HistoryScaleInstrumentedTest:
+INSTRUMENTATION_STATUS: test=measureSyntheticHistory
+INSTRUMENTATION_STATUS_CODE: 1
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=now_first_page warm_ms=41.5,38.7,37.1 process_pss_kib=185843
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=all_first_page warm_ms=26.6,25.4,25.9 process_pss_kib=186003
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_common warm_ms=12.0,22.6,14.3 process_pss_kib=186127
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_sparse warm_ms=3180.3,2230.9,1521.2 process_pss_kib=168250
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_no_match warm_ms=1774.7,2256.4,1627.3 process_pss_kib=168994
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_text_common_unfiltered warm_ms=11.9,17.9,12.1 process_pss_kib=166346
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_text_common warm_ms=9.6,12.3,13.6 process_pss_kib=166682
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_text_sparse_unfiltered warm_ms=3092.8,2470.5,2299.9 process_pss_kib=168578
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_text_sparse warm_ms=1634.1,2101.9,1969.6 process_pss_kib=167318
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_text_no_match_unfiltered warm_ms=2580.5,2327.6,2468.6 process_pss_kib=166334
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: scale=rows=50000 operation=search_text_no_match warm_ms=1945.5,2187.7,2450.2 process_pss_kib=166322
+INSTRUMENTATION_STATUS_CODE: 2
+INSTRUMENTATION_STATUS: class=com.premraj.notiflow.data.HistoryScaleInstrumentedTest
+INSTRUMENTATION_STATUS: current=1
+INSTRUMENTATION_STATUS: id=AndroidJUnitRunner
+INSTRUMENTATION_STATUS: numtests=1
+INSTRUMENTATION_STATUS: stream=.
+INSTRUMENTATION_STATUS: test=measureSyntheticHistory
+INSTRUMENTATION_STATUS_CODE: 0
+INSTRUMENTATION_RESULT: stream=
+
+Time: 65.781
+
+OK (1 test)
+
+
+INSTRUMENTATION_CODE: -1

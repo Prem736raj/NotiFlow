@@ -17,8 +17,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -33,6 +35,7 @@ data class MediaScanResult(
     val skippedSize: Int = 0,
     val failures: Int = 0,
     val savedBytes: Long = 0L,
+    val truncated: Boolean = false,
     val disabled: Boolean = false,
     val missingPermission: Boolean = false
 ) {
@@ -40,6 +43,8 @@ data class MediaScanResult(
         get() = when {
             disabled -> "Media saving is off"
             missingPermission -> "Media saving needs photo and video permission"
+            failures > 0 -> "Saved $saved new file(s); $failures scan or copy operation(s) failed. Try scanning again."
+            truncated -> "Saved $saved new file(s). Scan limit reached; scan again for remaining items."
             scanned == 0 -> "No new WhatsApp media found"
             saved == 0 && duplicates == 0 -> "No new WhatsApp media found"
             saved == 0 -> "All ${scanned} recent items were already saved"
@@ -47,9 +52,11 @@ data class MediaScanResult(
         }
 }
 
+data class MediaDeleteResult(val removed: Int, val failed: Int)
+
 object MediaSaver {
 
-    private val scanMutex = Mutex()
+    private val operationGate = MediaOperationGate()
     private val observerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private const val SCAN_LIMIT = 1500
@@ -119,29 +126,45 @@ object MediaSaver {
     internal fun mediaDirectory(context: Context): File =
         File(context.applicationContext.filesDir, "saved_media").apply { mkdirs() }
 
-    suspend fun scan(context: Context, store: NotificationStore, preferences: UserPreferences): MediaScanResult {
+    /** Wait until an active scan or deletion has finished before reporting stop complete. */
+    suspend fun awaitIdle() = operationGate.awaitIdle()
+
+    /** Invalidate older requests before changing the persisted consent setting. */
+    fun requestStop(preferences: UserPreferences) {
+        operationGate.invalidate()
+        preferences.saveMediaEnabled = false
+    }
+
+    suspend fun scan(context: Context, store: NotificationStore, preferences: UserPreferences): MediaScanResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        val scanContext = currentCoroutineContext()
+        val generation = operationGate.snapshot()
         if (!preferences.saveMediaEnabled) {
-            return MediaScanResult(disabled = true)
+            return@withContext MediaScanResult(disabled = true)
         }
         if (!hasMediaReadAccess(appContext)) {
-            return MediaScanResult(missingPermission = true)
+            return@withContext MediaScanResult(missingPermission = true)
         }
 
-        val watermarkSeconds = preferences.lastMediaScanWatermark
-        val scanCutoffSeconds = System.currentTimeMillis() / 1000
-        val floorSeconds = max(0L, watermarkSeconds - RECENT_WINDOW_SECONDS)
-
-        return scanMutex.withLock {
+        operationGate.run {
+            // A queued scan may have been disabled or lost access while waiting.
+            if (!preferences.saveMediaEnabled || !operationGate.isCurrent(generation)) return@run MediaScanResult(disabled = true)
+            if (!hasMediaReadAccess(appContext)) return@run MediaScanResult(missingPermission = true)
+            val watermarkSeconds = preferences.lastMediaScanWatermark
+            val scanCutoffSeconds = System.currentTimeMillis() / 1000
+            val floorSeconds = max(0L, watermarkSeconds - RECENT_WINDOW_SECONDS)
             var scanned = 0
             var saved = 0
             var duplicates = 0
             var skippedSize = 0
             var failures = 0
+            var truncated = false
             var savedBytes = 0L
             var highestAdded = watermarkSeconds
 
             for (collection in observedUris) {
+                if (!preferences.saveMediaEnabled || !operationGate.isCurrent(generation)) return@run MediaScanResult(disabled = true)
+                if (!hasMediaReadAccess(appContext)) return@run MediaScanResult(missingPermission = true)
                 val kind = if (collection == MediaStore.Video.Media.EXTERNAL_CONTENT_URI) {
                     SavedMediaKind.VIDEO
                 } else {
@@ -164,9 +187,13 @@ object MediaSaver {
                 @Suppress("DEPRECATION")
                 val order = "${MediaStore.MediaColumns.DATE_ADDED} DESC"
 
-                val cursorResult = runCatching {
+                val cursorResult = try {
                     appContext.contentResolver.query(collection, projection, selection, args, order)
-                }.getOrNull()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
 
                 if (cursorResult == null) {
                     failures += 1
@@ -175,7 +202,13 @@ object MediaSaver {
 
                 cursorResult.use { cursor ->
                     while (cursor.moveToNext()) {
-                        if (saved >= SCAN_LIMIT) break
+                        scanContext.ensureActive()
+                        if (!preferences.saveMediaEnabled || !operationGate.isCurrent(generation)) return@run MediaScanResult(disabled = true)
+                        if (!hasMediaReadAccess(appContext)) return@run MediaScanResult(missingPermission = true)
+                        if (saved >= SCAN_LIMIT) {
+                            truncated = true
+                            break
+                        }
                         scanned += 1
 
                         val dateAdded = cursor.getLong(4)
@@ -209,7 +242,13 @@ object MediaSaver {
                             mimeType = mimeType,
                             kind = kind,
                             sizeBytes = size,
-                            capturedAtMillis = capturedAtMillis
+                            capturedAtMillis = capturedAtMillis,
+                            isEnabled = {
+                                scanContext.ensureActive()
+                                preferences.saveMediaEnabled &&
+                                    operationGate.isCurrent(generation) &&
+                                    hasMediaReadAccess(appContext)
+                            }
                         )
                         when (outcome) {
                             CopyOutcome.SAVED -> {
@@ -218,24 +257,30 @@ object MediaSaver {
                             }
                             CopyOutcome.DUPLICATE -> duplicates += 1
                             CopyOutcome.FAILED -> failures += 1
+                            CopyOutcome.STOPPED -> return@run if (!hasMediaReadAccess(appContext) &&
+                                preferences.saveMediaEnabled && operationGate.isCurrent(generation))
+                                MediaScanResult(missingPermission = true) else MediaScanResult(disabled = true)
                         }
                     }
                 }
             }
 
-            preferences.lastMediaScanWatermark = max(highestAdded, scanCutoffSeconds - 60)
+            preferences.lastMediaScanWatermark = nextMediaScanWatermark(
+                watermarkSeconds, highestAdded, scanCutoffSeconds, failures, truncated
+            )
             MediaScanResult(
                 scanned = scanned,
                 saved = saved,
                 duplicates = duplicates,
                 skippedSize = skippedSize,
                 failures = failures,
+                truncated = truncated,
                 savedBytes = savedBytes
             )
         }
     }
 
-    private enum class CopyOutcome { SAVED, DUPLICATE, FAILED }
+    private enum class CopyOutcome { SAVED, DUPLICATE, FAILED, STOPPED }
 
     private suspend fun copyToPrivateStorage(
         context: Context,
@@ -246,38 +291,28 @@ object MediaSaver {
         mimeType: String?,
         kind: SavedMediaKind,
         sizeBytes: Long,
-        capturedAtMillis: Long
+        capturedAtMillis: Long,
+        isEnabled: () -> Boolean
     ): CopyOutcome {
         val dir = mediaDirectory(context)
         val tempFile = File.createTempFile("notf_", ".tmp", dir)
         return try {
             val digest = MessageDigest.getInstance("SHA-256")
-            var totalRead = 0L
-            var complete = false
-            var overMax = false
+            var progress: MediaCopyProgress? = null
 
-            val streamed: Boolean? = runCatching {
-                context.contentResolver.openInputStream(Uri.parse(sourceUri))
-            }.getOrNull()?.use { input ->
+            val streamed: Boolean? = context.contentResolver.openInputStream(Uri.parse(sourceUri))?.use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        if (totalRead + read > MAX_FILE_BYTES) {
-                            overMax = true
-                            break
-                        }
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
-                        totalRead += read
-                    }
-                    complete = true
+                    progress = copyMediaStream(input, output, digest, MAX_FILE_BYTES, isEnabled)
                     true
                 }
             }
 
-            if (streamed != true || !complete || overMax || totalRead <= 0L) {
+            val copied = progress
+            if (copied?.stopped == true || !isEnabled()) {
+                tempFile.delete()
+                return CopyOutcome.STOPPED
+            }
+            if (streamed != true || copied == null || copied.overLimit || copied.bytes <= 0L) {
                 tempFile.delete()
                 return CopyOutcome.FAILED
             }
@@ -292,16 +327,23 @@ object MediaSaver {
                 return CopyOutcome.DUPLICATE
             }
 
-            if (finalFile.exists() || !tempFile.renameTo(finalFile)) {
+            if (!isEnabled()) {
                 tempFile.delete()
-                return CopyOutcome.FAILED
+                return CopyOutcome.STOPPED
+            }
+            val linkedNotificationId = try {
+                store.findNotificationIdForMedia(packageName, capturedAtMillis)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
             }
 
-            val linkedNotificationId = runCatching {
-                store.findNotificationIdForMedia(packageName, capturedAtMillis)
-            }.getOrNull()
-
-            val rowId = runCatching {
+            if (!isEnabled()) {
+                tempFile.delete()
+                return CopyOutcome.STOPPED
+            }
+            val result = commitMediaCopy(tempFile, finalFile, isCommitted = { store.hasSavedMediaForHash(hash) }) {
                 store.insertSavedMedia(
                     SavedMedia(
                         id = 0L,
@@ -309,7 +351,7 @@ object MediaSaver {
                         displayName = sanitizedBaseName(displayName) + "." + extension,
                         kind = kind,
                         mimeType = mimeType,
-                        sizeBytes = totalRead,
+                        sizeBytes = copied.bytes,
                         contentHash = hash,
                         savedPath = finalFile.absolutePath,
                         originalUri = sourceUri,
@@ -318,22 +360,106 @@ object MediaSaver {
                         notificationId = linkedNotificationId
                     )
                 )
-            }.getOrDefault(-1L)
-
-            if (rowId <= 0L) {
-                finalFile.delete()
-                CopyOutcome.DUPLICATE
-            } else {
-                CopyOutcome.SAVED
             }
-        } catch (error: Throwable) {
+            when (result) {
+                MediaCommitResult.SAVED -> CopyOutcome.SAVED
+                MediaCommitResult.DUPLICATE -> CopyOutcome.DUPLICATE
+                MediaCommitResult.FAILED -> CopyOutcome.FAILED
+            }
+        } catch (cancelled: CancellationException) {
+            tempFile.delete()
+            throw cancelled
+        } catch (_: Exception) {
             tempFile.delete()
             CopyOutcome.FAILED
         }
     }
 
-    fun deletePhysicalFile(path: String): Boolean =
-        runCatching { File(path).let { it.delete() && !it.exists() } }.getOrDefault(false)
+    /**
+     * Serialize deletion with scans. Keep database rows when file or database
+     * removal fails so the user can retry, including after process interruption.
+     */
+    internal suspend fun deleteSavedCopies(
+        context: Context,
+        store: NotificationStore,
+        id: Long? = null,
+        includeUntracked: Boolean = false,
+        directory: File = mediaDirectory(context),
+        deleteFile: (String) -> Boolean = { deletePrivateCopy(context, it) }
+    ): MediaDeleteResult = withContext(Dispatchers.IO) {
+        operationGate.run {
+            val rows = store.savedMediaItems().filter { id == null || it.id == id }
+            var removed = 0
+            var failed = 0
+            for (row in rows) {
+                try {
+                    if (deleteFile(row.savedPath)) {
+                        store.deleteSavedMedia(row.id)
+                        removed++
+                    } else {
+                        failed++
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    failed++
+                }
+            }
+            if (includeUntracked && id == null) {
+                // Re-read remaining rows: failed deletions must never be swept.
+                val remaining = store.savedMediaItems().map { it.savedPath }
+                val untracked = deleteUntrackedCopies(directory, remaining, deleteFile)
+                removed += untracked.removed
+                failed += untracked.failed
+            }
+            MediaDeleteResult(removed, failed)
+        }
+    }
+
+    /** Called only after explicit clear-all consent and while the scan lock is held. */
+    internal fun deleteUntrackedCopies(
+        directory: File,
+        referencedPaths: List<String>,
+        deleteFile: (String) -> Boolean
+    ): MediaDeleteResult {
+        val root = try { directory.canonicalFile } catch (_: Exception) { return MediaDeleteResult(0, 1) }
+        val references = try {
+            referencedPaths.map { File(it).canonicalPath }.toSet()
+        } catch (_: Exception) {
+            // An unknown reference must not cause an active copy to be deleted.
+            return MediaDeleteResult(0, 1)
+        }
+        val files = root.listFiles() ?: return MediaDeleteResult(0, 1)
+        var removed = 0
+        var failed = 0
+        for (entry in files) {
+            try {
+                val canonical = entry.canonicalFile
+                // Do not follow links or recurse into unexpected directories.
+                if (canonical.parentFile != root || canonical != entry.absoluteFile || !entry.isFile) {
+                    failed++
+                } else if (canonical.path !in references) {
+                    if (deleteFile(canonical.path)) removed++ else failed++
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failed++
+            }
+        }
+        return MediaDeleteResult(removed, failed)
+    }
+
+    private fun deletePrivateCopy(context: Context, path: String): Boolean = try {
+        val root = mediaDirectory(context).canonicalFile
+        val file = File(path).canonicalFile
+        // Never delete an original or an unexpected path from a damaged record.
+        if (file.parentFile != root) false
+        else if (!file.exists()) true
+        else file.isFile && file.delete() && !file.exists()
+    } catch (_: Exception) {
+        false
+    }
 
     fun createObserver(context: Context): ContentObserver {
         val appContext = context.applicationContext

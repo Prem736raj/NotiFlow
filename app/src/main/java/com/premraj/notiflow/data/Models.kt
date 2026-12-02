@@ -62,9 +62,11 @@ data class ExpenseSummary(
     val netBalanceDiff: Double,
     val debitCount: Int,
     val creditCount: Int,
-    val categoryBreakdown: Map<ExpenseCategory, Double>,
-    val transactions: List<ExpenseTransaction>
+    val categoryBreakdown: Map<ExpenseCategory, Double>
 )
+
+data class ExpenseCursor(val timestamp: Long, val id: Long)
+data class ExpensePage(val items: List<ExpenseTransaction>, val next: ExpenseCursor?)
 
 data class NotificationItem(
     val id: Long,

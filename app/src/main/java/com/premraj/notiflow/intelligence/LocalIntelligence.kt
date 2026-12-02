@@ -73,6 +73,26 @@ object LocalIntelligence {
         return item.priority
     }
 
+    /** A human-readable explanation of the priority currently shown in the inbox. */
+    fun priorityExplanation(item: NotificationItem, now: Long = System.currentTimeMillis()): String {
+        if (item.isVip) return "VIP sender: always important"
+        if (item.priorityOverridden) return "Priority you selected"
+        if (item.category == NotificationCategory.OTP && item.priority == NotificationPriority.HIGH &&
+            effectivePriority(item, now) != NotificationPriority.HIGH
+        ) return "Verification code is older than 15 minutes"
+        return when (effectivePriority(item, now)) {
+            NotificationPriority.HIGH -> when (item.category) {
+                NotificationCategory.OTP -> "Verification code detected on this device"
+                NotificationCategory.PAYMENT -> "Potentially urgent payment or security alert"
+                NotificationCategory.WORK_STUDY -> "Time-sensitive work or study alert"
+                NotificationCategory.REMINDER_EVENT -> "Time-sensitive event or reminder"
+                else -> "Marked important by on-device rules"
+            }
+            NotificationPriority.LOW -> "Low priority based on on-device categories"
+            NotificationPriority.NORMAL -> "Regular priority based on on-device rules"
+        }
+    }
+
     fun isSafeLowValueForSuppression(
         item: NotificationItem,
         now: Long = System.currentTimeMillis()

@@ -1,0 +1,19 @@
+<resources>
+    <string name="privacy_settings_group">गोपनीयता और सुरक्षा</string>
+    <string name="privacy_settings_copy_title">सत्यापन कोड अपने आप कॉपी करें</string>
+    <string name="privacy_settings_copy_description">नोटिफ़िकेशन आने पर पहचाने गए सत्यापन कोड अपने आप क्लिपबोर्ड में कॉपी करें।</string>
+    <string name="privacy_settings_previews_title">संवेदनशील प्रीव्यू छिपाएं</string>
+    <string name="privacy_settings_previews_description">पहचानी गई सत्यापन और वित्तीय सामग्री प्रीव्यू में छिपाएं; कुछ अलर्ट पहचान से छूट सकते हैं।</string>
+    <string name="privacy_settings_expenses_title">बैंक और UPI खर्च ट्रैकर</string>
+    <string name="privacy_settings_expenses_description">बैंक SMS और UPI नोटिफ़िकेशन से ऑफ़लाइन खर्च का सार बनाएं।</string>
+    <string name="privacy_settings_lock_title">ऐप लॉक</string>
+    <string name="privacy_settings_lock_description">NotiFlow खोलने के लिए डिवाइस का स्क्रीन लॉक या फ़िंगरप्रिंट ज़रूरी करें।</string>
+    <string name="privacy_settings_lock_unavailable">ऐप लॉक चालू करने के लिए पहले Android स्क्रीन लॉक सेट करें।</string>
+    <string name="privacy_settings_cleanup_title">हिस्ट्री अपने आप साफ़ करें</string>
+    <string name="privacy_settings_cleanup_description">पुराने अलर्ट हटाएं, लेकिन सक्रिय, पिन किए गए, VIP, बाद के लिए रखे और तय रिमाइंडर वाले आइटम बचाएं।</string>
+    <string name="privacy_settings_retention">हिस्ट्री रखने की अवधि</string>
+    <string name="privacy_settings_retention_details">हटाए जाने योग्य सत्यापन अलर्ट 2 दिन बाद, प्रमोशन और स्पैम अधिकतम 14 दिन बाद और डिलीवरी अलर्ट अधिकतम 21 दिन बाद हट सकते हैं। चुनी गई छोटी अवधि पहले लागू होगी। खर्च के बनाए गए रिकॉर्ड अलग से रखे जाते हैं।</string>
+    <string name="privacy_settings_days">%1$d दिन</string>
+    <string name="privacy_settings_clean_now">पुरानी हिस्ट्री अभी साफ़ करें</string>
+    <string name="privacy_settings_policy">गोपनीयता नीति देखें</string>
+</resources>

@@ -1,0 +1,28 @@
+<resources>
+    <string name="rule_new">New automation rule</string>
+    <string name="rule_explanation">Match notification titles, messages or senders by keyword or phrase, optionally limited to one app. Matching ignores case and extra spaces.</string>
+    <string name="rule_keyword">Keyword or phrase</string>
+    <string name="rule_example">e.g. invoice, server down</string>
+    <string name="rule_any_app">Any app</string>
+    <string name="rule_action">Action</string>
+    <string name="rule_action_pin">Pin to Important</string>
+    <string name="rule_action_priority">Mark high priority</string>
+    <string name="rule_action_archive">Auto-archive</string>
+    <string name="rule_action_pin_description">Keep matching alerts at the top until you act on them.</string>
+    <string name="rule_action_priority_description">Elevate matching alerts in the Important section.</string>
+    <string name="rule_action_archive_description">Move matching alerts out of the inbox and into History.</string>
+    <string name="rule_action_scope">Rules run on-device on new alerts and updates. They change NotiFlow’s saved items, not the source app’s notification. Archived items remain in History.</string>
+    <string name="rule_precedence">When rules overlap, archive takes precedence over pin; high priority can still apply. Pin and archive affect active items only. A manually chosen priority is preserved. Turning off a rule stops future actions but does not undo earlier changes.</string>
+    <string name="rule_preview">Preview against saved history</string>
+    <string name="rule_preview_enter">Enter a phrase to see examples.</string>
+    <string name="rule_preview_checking">Checking saved history…</string>
+    <string name="rule_preview_none">No saved notifications match. Future notifications may still match.</string>
+    <string name="rule_preview_count">Matching saved notifications: %1$d. Examples only; creating the rule will not change these items now.</string>
+    <string name="rule_preview_hidden">Sensitive preview hidden</string>
+    <string name="rule_create">Create rule</string>
+    <string name="rule_count">Automation Rules (%1$d)</string>
+    <string name="rule_list_explanation">Match incoming notifications and updates by keyword to auto-archive, pin, or highlight. Disabling a rule does not reverse past changes.</string>
+    <string name="rule_toggle_description">Enable or disable rule for %1$s</string>
+    <string name="rule_delete_description">Delete rule for %1$s</string>
+    <string name="rule_add">Add Automation Rule</string>
+</resources>

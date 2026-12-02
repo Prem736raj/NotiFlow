@@ -7,13 +7,15 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.premraj.notiflow.appGraph
+import com.premraj.notiflow.NotiFlowApplication
 import com.premraj.notiflow.data.AppThemeMode
+import com.premraj.notiflow.data.HomeSection
+import com.premraj.notiflow.data.HistoryCursor
 import com.premraj.notiflow.data.AutomationAction
 import com.premraj.notiflow.data.AutomationRule
 import com.premraj.notiflow.data.ExpenseCategory
 import com.premraj.notiflow.data.ExpenseSummary
 import com.premraj.notiflow.data.ExpenseTimeRange
-import com.premraj.notiflow.data.ExpenseTransaction
 import com.premraj.notiflow.data.InsightsTimeRange
 import com.premraj.notiflow.data.LearnedPreference
 import com.premraj.notiflow.data.MetricsTracker
@@ -22,12 +24,20 @@ import com.premraj.notiflow.data.NotificationInsights
 import com.premraj.notiflow.data.NotificationItem
 import com.premraj.notiflow.data.NotificationPriority
 import com.premraj.notiflow.data.NotificationState
+import com.premraj.notiflow.data.SearchCursor
+import com.premraj.notiflow.data.NotificationSearchConstraints
 import com.premraj.notiflow.data.SavedMedia
 import com.premraj.notiflow.data.TransactionType
-import com.premraj.notiflow.intelligence.InsightsAnalyzer
+import com.premraj.notiflow.data.readNotificationData
 import com.premraj.notiflow.intelligence.LocalIntelligence
 import com.premraj.notiflow.util.BackupExporter
+import com.premraj.notiflow.util.PreparedArchive
+import com.premraj.notiflow.util.restoreArchiveData
+import com.premraj.notiflow.util.restoreWithReminderRecovery
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,16 +50,27 @@ import java.util.UUID
 data class RestoreSummary(
     val notificationsImported: Int,
     val vipRulesImported: Int,
-    val automationRulesImported: Int = 0
-)class NotiFlowViewModel(application: Application) : AndroidViewModel(application) {
+    val automationRulesImported: Int = 0,
+    val reminderRecoveryRequested: Boolean = false
+)
+
+enum class HistoryClearStatus { IDLE, RUNNING, SUCCEEDED, FAILED, ALREADY_RUNNING }
+
+class NotiFlowViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = application.appGraph
-    val notifications: StateFlow<List<NotificationItem>> = graph.store.items
-    val expenseTransactions: StateFlow<List<ExpenseTransaction>> = graph.store.expenses
+    val notificationRevision: StateFlow<Long> = graph.store.revision
     val savedMedia: StateFlow<List<SavedMedia>> = graph.store.savedMedia
     val initialLoadComplete: StateFlow<Boolean> = graph.store.initialLoadComplete
+    val reminderRecoveryRetrying = (application as NotiFlowApplication).reminderRecoveryRetrying
 
     private val _preferencesVersion = MutableStateFlow(0)
     val preferencesVersion: StateFlow<Int> = _preferencesVersion.asStateFlow()
+
+    private val _exclusionChangePending = MutableStateFlow(false)
+    val exclusionChangePending: StateFlow<Boolean> = _exclusionChangePending.asStateFlow()
+
+    private val _historyClearStatus = MutableStateFlow(HistoryClearStatus.IDLE)
+    val historyClearStatus: StateFlow<HistoryClearStatus> = _historyClearStatus.asStateFlow()
 
     private val _isUnlocked = MutableStateFlow(false)
     val isUnlocked: StateFlow<Boolean> = _isUnlocked.asStateFlow()
@@ -73,14 +94,32 @@ data class RestoreSummary(
 
     private val _mediaScanMessage = MutableStateFlow<String?>(null)
     val mediaScanMessage: StateFlow<String?> = _mediaScanMessage.asStateFlow()
+    private val _mediaStopping = MutableStateFlow(false)
+    val mediaStopping: StateFlow<Boolean> = _mediaStopping.asStateFlow()
 
     val preferences get() = graph.preferences
+
+    suspend fun searchPage(after: SearchCursor?, constraints: NotificationSearchConstraints, matches: (NotificationItem) -> Boolean) =
+        graph.store.searchPage(after, constraints = constraints, matches = matches)
+
+    suspend fun historyPage(section: HomeSection, after: HistoryCursor?, now: Long, focusOnHigh: Boolean) =
+        graph.store.historyPage(section, after, now = now, focusOnHigh = focusOnHigh)
+    suspend fun historyCounts() = graph.store.historyCounts()
+    suspend fun previewAutomationRule(keyword: String, packageName: String?) = graph.store.previewAutomationRule(keyword, packageName)
+    suspend fun homeDashboardCounts(now: Long, start: Long, end: Long) = graph.store.homeDashboardCounts(now, start, end)
+    suspend fun notificationById(id: Long) = graph.store.get(id)
+
+    suspend fun searchApps() = graph.store.observedApps()
 
     init {
         refreshObservedApps()
         refreshStorageStats()
         viewModelScope.launch {
-            graph.store.synchronizeVipFlags(graph.preferences.vipRules())
+            readNotificationData("Synchronize VIP flags") {
+                graph.vipOperationGate.run {
+                    graph.store.synchronizeVipFlags(graph.preferences.vipRules())
+                }
+            }
         }
     }
 
@@ -90,22 +129,39 @@ data class RestoreSummary(
     }
 
     fun setState(id: Long, state: NotificationState) = viewModelScope.launch {
-        graph.store.setState(id, state)
-        if (state == NotificationState.LATER) {
-            MetricsTracker.recordEvent(getApplication(), MetricsTracker.EVENT_NOTIFICATION_MARKED_LATER)
-        } else {
-            graph.workScheduler.cancelReminder(id)
+        graph.reminderOperationGate.runCommitted {
+            graph.store.setState(id, state)
+            if (state == NotificationState.LATER) {
+                MetricsTracker.recordEvent(getApplication(), MetricsTracker.EVENT_NOTIFICATION_MARKED_LATER)
+            } else {
+                graph.workScheduler.cancelReminder(id)
+            }
         }
         refreshStorageStats()
     }
 
     fun setReminder(id: Long, atMillis: Long?) = viewModelScope.launch {
-        graph.store.setReminder(id, atMillis)
-        if (atMillis == null) {
-            graph.workScheduler.cancelReminder(id)
-        } else {
-            graph.workScheduler.scheduleReminder(id, atMillis)
-            MetricsTracker.recordEvent(getApplication(), MetricsTracker.EVENT_REMINDER_SCHEDULED)
+        graph.reminderOperationGate.runCommitted {
+            graph.store.setReminder(id, atMillis)
+            if (atMillis == null) {
+                graph.workScheduler.cancelReminder(id)
+            } else {
+                scheduleReminderOrRequestRecovery(id, atMillis)
+                MetricsTracker.recordEvent(getApplication(), MetricsTracker.EVENT_REMINDER_SCHEDULED)
+            }
+        }
+    }
+
+    /** Restore one snapshot after an inbox quick action, including its reminder schedule. */
+    fun restoreNotification(item: NotificationItem) = viewModelScope.launch {
+        graph.reminderOperationGate.runCommitted {
+            val originalReminder = item.remindAt.takeIf { item.state == NotificationState.LATER }
+            graph.store.restoreWorkflowState(item.id, item.state, originalReminder)
+            if (originalReminder != null) {
+                scheduleReminderOrRequestRecovery(item.id, originalReminder)
+            } else {
+                graph.workScheduler.cancelReminder(item.id)
+            }
         }
     }
 
@@ -129,64 +185,131 @@ data class RestoreSummary(
         graph.store.setPinned(item.id, pinned)
     }
 
-    fun markRead(id: Long) = viewModelScope.launch { graph.store.setRead(id, true) }
+    fun markRead(id: Long) = viewModelScope.launch {
+        readNotificationData("Mark notification as read") { graph.store.setRead(id, true) }
+    }
 
     fun setVip(item: NotificationItem, enabled: Boolean) = viewModelScope.launch {
-        graph.preferences.setVip(item.packageName, item.sender, enabled)
-        graph.store.synchronizeVipFlags(graph.preferences.vipRules())
-        if (!enabled && !item.priorityOverridden) {
-            val learnedPriority = graph.preferences.matchingPreference(item.packageName, item.sender)?.priority
-            val basePriority = learnedPriority ?: LocalIntelligence.classify(
-                packageName = item.packageName,
-                title = item.title,
-                body = item.body,
-                sender = item.sender
-            ).priority
-            graph.store.setPriority(item.id, basePriority, userOverride = false)
+        graph.vipOperationGate.runCommitted {
+            graph.preferences.setVip(item.packageName, item.sender, enabled)
+            graph.store.synchronizeVipFlags(graph.preferences.vipRules())
+            if (!enabled && !item.priorityOverridden) {
+                val learnedPriority = graph.preferences.matchingPreference(item.packageName, item.sender)?.priority
+                val basePriority = learnedPriority ?: LocalIntelligence.classify(
+                    packageName = item.packageName,
+                    title = item.title,
+                    body = item.body,
+                    sender = item.sender
+                ).priority
+                graph.store.setPriority(item.id, basePriority, userOverride = false)
+            }
         }
         bumpPrefs()
     }
 
-    fun delete(id: Long) = viewModelScope.launch {
-        graph.workScheduler.cancelReminder(id)
-        graph.store.delete(id)
-        refreshStorageStats()
-    }
-
-    fun bulkSetState(ids: Set<Long>, state: NotificationState) = viewModelScope.launch {
-        if (ids.isEmpty()) return@launch
-        graph.store.bulkSetState(ids, state)
-        if (state != NotificationState.LATER) {
-            ids.forEach { graph.workScheduler.cancelReminder(it) }
+    suspend fun delete(id: Long) {
+        graph.reminderOperationGate.runCommitted {
+            graph.store.delete(id)
+            try {
+                graph.workScheduler.cancelRemindersAndWait(listOf(id))
+            } finally {
+                graph.workScheduler.dismissPostedReminders(listOf(id))
+            }
         }
         refreshStorageStats()
     }
 
-    fun bulkSnooze(ids: Set<Long>, triggerAtMillis: Long) = viewModelScope.launch {
-        if (ids.isEmpty()) return@launch
-        graph.store.bulkSetReminder(ids, triggerAtMillis)
-        ids.forEach { graph.workScheduler.scheduleReminder(it, triggerAtMillis) }
+    suspend fun bulkSetState(ids: Set<Long>, state: NotificationState) {
+        if (ids.isEmpty()) return
+        graph.reminderOperationGate.runCommitted {
+            graph.store.bulkSetState(ids, state)
+            if (state != NotificationState.LATER) {
+                graph.workScheduler.cancelRemindersAndWait(ids)
+            }
+        }
+        refreshStorageStats()
+    }
+
+    /** Returns false if a committed reminder needs scheduling recovery. */
+    suspend fun bulkSnooze(ids: Set<Long>, triggerAtMillis: Long): Boolean {
+        if (ids.isEmpty()) return true
+        val scheduled = graph.reminderOperationGate.runCommitted {
+            graph.store.bulkSetReminder(ids, triggerAtMillis)
+            var success = true
+            for (id in ids) {
+                if (!scheduleReminderOrRequestRecovery(id, triggerAtMillis)) {
+                    success = false
+                    break
+                }
+            }
+            success
+        }
         MetricsTracker.recordEvent(getApplication(), MetricsTracker.EVENT_REMINDER_SCHEDULED)
         refreshStorageStats()
+        return scheduled
     }
 
-    fun bulkDelete(ids: Set<Long>) = viewModelScope.launch {
-        if (ids.isEmpty()) return@launch
-        ids.forEach { graph.workScheduler.cancelReminder(it) }
-        graph.store.bulkDelete(ids)
+    suspend fun bulkDelete(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        graph.reminderOperationGate.runCommitted {
+            graph.store.bulkDelete(ids)
+            try {
+                graph.workScheduler.cancelRemindersAndWait(ids)
+            } finally {
+                graph.workScheduler.dismissPostedReminders(ids)
+            }
+        }
         refreshStorageStats()
     }
 
-    fun clearAllHistory() = viewModelScope.launch {
-        notifications.value.asSequence()
-            .filter { it.remindAt != null }
-            .forEach { graph.workScheduler.cancelReminder(it.id) }
-        graph.workScheduler.cancelAllReminders()
-        graph.store.clearAll()
-        refreshStorageStats()
+    /** The database remains authoritative if WorkManager cannot accept the request yet. */
+    private suspend fun scheduleReminderOrRequestRecovery(id: Long, atMillis: Long): Boolean =
+        try {
+            graph.workScheduler.scheduleReminder(id, atMillis)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            getApplication<NotiFlowApplication>().requestReminderRecovery(afterFailure = true)
+            false
+        }
+
+    fun clearAllHistory() {
+        if (_historyClearStatus.value == HistoryClearStatus.RUNNING) return
+        if (!graph.captureExclusionGate.beginHistoryClear()) {
+            _historyClearStatus.value = HistoryClearStatus.ALREADY_RUNNING
+            return
+        }
+        _historyClearStatus.value = HistoryClearStatus.RUNNING
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                graph.captureExclusionGate.clearHistory {
+                    graph.reminderOperationGate.runCommitted {
+                        graph.store.clearAll()
+                        try {
+                            graph.workScheduler.cancelAllRemindersAndWait()
+                        } finally {
+                            graph.workScheduler.dismissPostedReminders()
+                        }
+                    }
+                }
+                refreshStorageStats()
+                _historyClearStatus.value = HistoryClearStatus.SUCCEEDED
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _historyClearStatus.value = HistoryClearStatus.FAILED
+            }
+        }
     }
 
     fun clearHistory() = clearAllHistory()
+
+    fun dismissHistoryClearStatus() {
+        if (_historyClearStatus.value != HistoryClearStatus.RUNNING) {
+            _historyClearStatus.value = HistoryClearStatus.IDLE
+        }
+    }
 
     fun removeExpenseForNotification(notificationId: Long) = viewModelScope.launch {
         graph.store.deleteExpenseByNotificationId(notificationId)
@@ -241,8 +364,8 @@ data class RestoreSummary(
         bumpPrefs()
     }
 
-    suspend fun getExpenseSummary(range: ExpenseTimeRange): ExpenseSummary {
-        val cal = Calendar.getInstance()
+    private fun expenseRange(range: ExpenseTimeRange, now: Long): Pair<Long, Long> {
+        val cal = Calendar.getInstance().apply { timeInMillis = now }
         val (since, until) = when (range) {
             ExpenseTimeRange.TODAY -> {
                 cal.set(Calendar.HOUR_OF_DAY, 0)
@@ -252,7 +375,6 @@ data class RestoreSummary(
                 cal.timeInMillis to Long.MAX_VALUE
             }
             ExpenseTimeRange.THIS_WEEK -> {
-                val now = System.currentTimeMillis()
                 (now - 7 * 86_400_000L) to Long.MAX_VALUE
             }
             ExpenseTimeRange.THIS_MONTH -> {
@@ -265,11 +387,35 @@ data class RestoreSummary(
             }
             ExpenseTimeRange.ALL_TIME -> 0L to Long.MAX_VALUE
         }
+        return since to until
+    }
+
+    suspend fun getExpenseSummary(range: ExpenseTimeRange, now: Long): ExpenseSummary {
+        val (since, until) = expenseRange(range, now)
         return graph.store.getExpenseSummary(since, until)
     }
 
-    fun computeInsights(range: InsightsTimeRange): NotificationInsights {
-        return InsightsAnalyzer.computeInsights(notifications.value, range)
+    suspend fun getExpensePage(
+        range: ExpenseTimeRange, now: Long, type: com.premraj.notiflow.data.TransactionType?,
+        after: com.premraj.notiflow.data.ExpenseCursor?
+    ): com.premraj.notiflow.data.ExpensePage {
+        val (since, until) = expenseRange(range, now)
+        return graph.store.expensePage(since, until, type, after)
+    }
+
+    suspend fun computeInsights(range: InsightsTimeRange): com.premraj.notiflow.data.InsightsSnapshot = graph.store.insightsSnapshot(range)
+
+    fun setExcludedPackage(packageName: String, excluded: Boolean) {
+        if (_exclusionChangePending.value) return
+        _exclusionChangePending.value = true
+        viewModelScope.launch {
+            try {
+                graph.captureExclusionGate.setExcluded(packageName, excluded)
+                bumpPrefs()
+            } finally {
+                _exclusionChangePending.value = false
+            }
+        }
     }
 
     fun setQuietPackage(packageName: String, quiet: Boolean) {
@@ -283,16 +429,20 @@ data class RestoreSummary(
     }
 
     fun setVipApp(packageName: String, enabled: Boolean) = viewModelScope.launch {
-        graph.preferences.setVip(packageName, null, enabled)
-        graph.store.synchronizeVipFlags(graph.preferences.vipRules())
+        graph.vipOperationGate.runCommitted {
+            graph.preferences.setVip(packageName, null, enabled)
+            graph.store.synchronizeVipFlags(graph.preferences.vipRules())
+        }
         bumpPrefs()
     }
 
     fun removeVipRule(token: String) = viewModelScope.launch {
         val pkg = token.substringBefore('|')
         val sender = token.substringAfter('|').takeIf { it.isNotBlank() }
-        graph.preferences.setVip(pkg, sender, false)
-        graph.store.synchronizeVipFlags(graph.preferences.vipRules())
+        graph.vipOperationGate.runCommitted {
+            graph.preferences.setVip(pkg, sender, false)
+            graph.store.synchronizeVipFlags(graph.preferences.vipRules())
+        }
         bumpPrefs()
     }
 
@@ -347,119 +497,141 @@ data class RestoreSummary(
         bumpPrefs()
     }
 
-    suspend fun createEncryptedArchive(password: String): String {
-        val allNotifications = graph.store.allItems()
-        return withContext(Dispatchers.Default) {
-            BackupExporter.createEncryptedBackup(
-                notifications = allNotifications,
-                preferences = graph.preferences,
-                password = password
-            )
-        }
-    }
-
     suspend fun createEncryptedArchiveFile(context: Context, password: String): File {
-        val allNotifications = graph.store.allItems()
-        return withContext(Dispatchers.IO) {
-            BackupExporter.createEncryptedBackupFile(
-                context = context,
-                notifications = allNotifications,
-                preferences = graph.preferences,
-                password = password
-            )
+        val vipRules = graph.preferences.vipRules()
+        val automationRules = graph.preferences.automationRules()
+        return graph.store.withArchiveSnapshot { count, notifications ->
+            val backupsDir = File(context.cacheDir, "backups").apply { mkdirs() }
+            val file = File.createTempFile("notiflow-backup-", ".enc", backupsDir)
+            BackupExporter.writeStreamingBackup(file, notifications, count, vipRules, automationRules, password)
+            file
         }
     }
 
-    suspend fun restoreEncryptedArchive(context: Context, uri: Uri, password: String): RestoreSummary =
+    suspend fun prepareEncryptedArchive(context: Context, uri: Uri, password: String): PreparedArchive =
         withContext(Dispatchers.IO) {
             val payload = context.contentResolver.openInputStream(uri)?.use { stream ->
-                stream.bufferedReader(Charsets.UTF_8).readText()
+                BackupExporter.readArchive(stream)
             } ?: throw BackupExporter.CorruptArchiveException("Could not read the selected archive")
+            BackupExporter.prepareArchive(payload, password)
+        }
 
-            val root = BackupExporter.decryptBackup(payload, password).getOrThrow()
-            val notifications = BackupExporter.notificationItemsFromArchive(root)
-            val imported = graph.store.importNotifications(notifications)
-
-            val before = graph.preferences.vipRules()
-            val archiveRules = BackupExporter.vipRulesFromArchive(root)
-            archiveRules.forEach { token ->
-                val packageName = token.substringBefore('|')
-                if (packageName.isNotBlank()) {
-                    val sender = token.substringAfter('|', "").takeIf { it.isNotBlank() }
-                    graph.preferences.setVip(packageName, sender, true)
+    suspend fun restorePreparedArchive(archive: PreparedArchive): RestoreSummary {
+        val generation = graph.captureExclusionGate.restoreGeneration()
+        return withContext(Dispatchers.IO) {
+            val restored = graph.captureExclusionGate.restoreIfHistoryUnchanged(generation, graph.reminderOperationGate) {
+                withContext(NonCancellable) {
+                    restoreWithReminderRecovery(
+                        restore = {
+                            graph.vipOperationGate.run {
+                                restoreArchiveData(archive.root, graph.store, graph.preferences)
+                            }
+                        },
+                        // Imported rows receive local IDs, so schedule from the store.
+                        reconcile = { graph.workScheduler.restorePendingReminders(graph.store.pendingReminders()) },
+                        requestRecovery = {
+                            getApplication<NotiFlowApplication>().requestReminderRecovery(afterFailure = true)
+                        }
+                    )
                 }
             }
-
-            val rulesBefore = graph.preferences.automationRules().mapTo(mutableSetOf()) { it.id }
-            val restoredRules = BackupExporter.automationRulesFromArchive(root)
-            graph.preferences.addAutomationRules(restoredRules)
 
             _observedApps.value = graph.store.observedApps()
             _storageStats.value = graph.store.storageStats()
             bumpPrefs()
             RestoreSummary(
-                notificationsImported = imported,
-                vipRulesImported = (graph.preferences.vipRules() - before).size,
-                automationRulesImported = restoredRules.count { it.id !in rulesBefore }
+                notificationsImported = restored.first.notifications,
+                vipRulesImported = restored.first.vipRules,
+                automationRulesImported = restored.first.automationRules,
+                reminderRecoveryRequested = restored.second
             )
         }
+    }
 
     fun refreshObservedApps() = viewModelScope.launch {
-        _observedApps.value = graph.store.observedApps()
+        readNotificationData("Load observed apps") { graph.store.observedApps() }
+            .onSuccess { _observedApps.value = it }
     }
 
     fun refreshStorageStats() = viewModelScope.launch {
-        _storageStats.value = graph.store.storageStats()
-        _savedMediaStats.value = graph.store.savedMediaStats()
+        readNotificationData("Load notification storage usage") { graph.store.storageStats() }
+            .onSuccess { _storageStats.value = it }
+        readNotificationData("Load saved media storage usage") { graph.store.savedMediaStats() }
+            .onSuccess { _savedMediaStats.value = it }
     }
 
     fun setSaveMediaEnabled(enabled: Boolean) {
-        graph.preferences.saveMediaEnabled = enabled
-        if (enabled) {
-            graph.workScheduler.ensureMediaScanScheduled()
+        if (_mediaStopping.value) return
+        if (!enabled) {
+            _mediaStopping.value = true
+            com.premraj.notiflow.data.MediaSaver.requestStop(graph.preferences)
+            // A queued worker also checks the preference; cancellation is best effort.
+            runCatching { graph.workScheduler.cancelMediaScan() }
+            bumpPrefs()
             viewModelScope.launch {
-                val result = runCatching {
-                    com.premraj.notiflow.data.MediaSaver.scan(getApplication(), graph.store, graph.preferences)
-                }.getOrNull()
-                _mediaScanMessage.value = result?.summary
-                refreshStorageStats()
+                try {
+                    com.premraj.notiflow.data.MediaSaver.awaitIdle()
+                } finally {
+                    _mediaStopping.value = false
+                    refreshStorageStats()
+                }
             }
-        } else {
-            graph.workScheduler.cancelMediaScan()
+            return
+        }
+        graph.preferences.saveMediaEnabled = enabled
+        graph.workScheduler.ensureMediaScanScheduled()
+        viewModelScope.launch {
+            val result = try {
+                com.premraj.notiflow.data.MediaSaver.scan(getApplication(), graph.store, graph.preferences)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            _mediaScanMessage.value = result?.summary ?: getApplication<Application>().getString(com.premraj.notiflow.R.string.media_scan_failed)
+            refreshStorageStats()
         }
         bumpPrefs()
     }
 
     fun runMediaScanNow() = viewModelScope.launch {
-        val result = runCatching {
+        val result = try {
             com.premraj.notiflow.data.MediaSaver.scan(getApplication(), graph.store, graph.preferences)
-        }.getOrNull()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
         if (result?.missingPermission == true && !graph.preferences.saveMediaEnabled) {
             _mediaScanMessage.value = "Enable media saving and grant photo permission first."
         } else {
-            _mediaScanMessage.value = result?.summary
+            _mediaScanMessage.value = result?.summary ?: getApplication<Application>().getString(com.premraj.notiflow.R.string.media_scan_failed)
         }
         refreshStorageStats()
     }
 
-    fun deleteSavedMedia(id: Long, path: String) = viewModelScope.launch {
-        graph.store.deleteSavedMedia(id)
-        runCatching {
-            com.premraj.notiflow.data.MediaSaver.deletePhysicalFile(path)
-        }
-        refreshStorageStats()
-    }
+    fun deleteSavedMedia(id: Long) = deleteSavedMediaCopies(id)
 
-    fun clearSavedMedia() = viewModelScope.launch {
-        val removed = graph.store.clearedSavedMediaRows()
-        var deleted = 0
-        runCatching {
-            removed.forEach { row ->
-                if (com.premraj.notiflow.data.MediaSaver.deletePhysicalFile(row.savedPath)) deleted += 1
+    fun clearSavedMedia() = deleteSavedMediaCopies(null)
+
+    private fun deleteSavedMediaCopies(id: Long?) = viewModelScope.launch {
+        _mediaScanMessage.value = null
+        try {
+            val result = com.premraj.notiflow.data.MediaSaver.deleteSavedCopies(
+                getApplication(), graph.store, id, includeUntracked = id == null
+            )
+            _mediaScanMessage.value = if (result.failed > 0) {
+                getApplication<Application>().getString(com.premraj.notiflow.R.string.media_delete_partial, result.removed, result.failed)
+            } else {
+                getApplication<Application>().getString(com.premraj.notiflow.R.string.media_delete_result, result.removed)
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            _mediaScanMessage.value = getApplication<Application>().getString(com.premraj.notiflow.R.string.media_delete_failed)
+        } finally {
+            refreshStorageStats()
         }
-        _mediaScanMessage.value = "Removed ${removed.size} saved media (deleted $deleted files)."
-        refreshStorageStats()
     }
 
     fun consumeMediaScanMessage() {

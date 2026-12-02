@@ -114,17 +114,33 @@ class UserPreferences internal constructor(private val prefs: SharedPreferences)
 
     fun vipRules(): Set<String> = prefs.getStringSet(KEY_VIP_RULES, emptySet())?.toSet().orEmpty()
 
-    fun removeVipToken(token: String) {
+    fun removeVipToken(token: String) = synchronized(prefs) {
         val set = vipRules().toMutableSet()
         set -= token
         prefs.edit().putStringSet(KEY_VIP_RULES, set).apply()
     }
 
-    fun setVip(packageName: String, sender: String?, enabled: Boolean) {
+    fun setVip(packageName: String, sender: String?, enabled: Boolean) = synchronized(prefs) {
         val token = vipToken(packageName, sender)
         val set = vipRules().toMutableSet()
         if (enabled) set += token else set -= token
         prefs.edit().putStringSet(KEY_VIP_RULES, set).apply()
+    }
+
+    /** Add archived rules without overwriting concurrent edits. */
+    fun addVipRules(tokens: Set<String>): Int = synchronized(prefs) {
+        val current = vipRules().toMutableSet()
+        val before = current.size
+        tokens.forEach { token ->
+            val packageName = token.substringBefore('|')
+            if (packageName.isNotBlank()) {
+                val sender = token.substringAfter('|', "").takeIf { it.isNotBlank() }
+                current += vipToken(packageName, sender)
+            }
+        }
+        val added = current.size - before
+        if (added > 0) prefs.edit().putStringSet(KEY_VIP_RULES, current).apply()
+        added
     }
 
     fun isVip(packageName: String, sender: String?): Boolean {
@@ -162,26 +178,34 @@ class UserPreferences internal constructor(private val prefs: SharedPreferences)
         upsertAutomationRule(rule)
     }
 
-    fun upsertAutomationRule(rule: AutomationRule) {
+    fun upsertAutomationRule(rule: AutomationRule) = synchronized(prefs) {
         val current = automationRules().associateBy { it.id }.toMutableMap()
         current[rule.id] = rule
         saveAutomationRules(current.values.toList())
     }
 
-    fun setAutomationRuleEnabled(id: String, enabled: Boolean) {
-        val rule = automationRules().firstOrNull { it.id == id } ?: return
+    fun setAutomationRuleEnabled(id: String, enabled: Boolean) = synchronized(prefs) {
+        val rule = automationRules().firstOrNull { it.id == id } ?: return@synchronized
         upsertAutomationRule(rule.copy(enabled = enabled))
     }
 
-    fun removeAutomationRule(id: String) {
+    fun removeAutomationRule(id: String) = synchronized(prefs) {
         saveAutomationRules(automationRules().filterNot { it.id == id })
     }
 
-    fun addAutomationRules(rules: List<AutomationRule>) {
-        if (rules.isEmpty()) return
+    /** Merge an archive without reverting rules changed since it was created. */
+    fun addAutomationRules(rules: List<AutomationRule>): Int = synchronized(prefs) {
+        if (rules.isEmpty()) return@synchronized 0
         val current = automationRules().associateBy { it.id }.toMutableMap()
-        rules.forEach { rule -> current[rule.id] = rule }
-        saveAutomationRules(current.values.toList())
+        var added = 0
+        rules.forEach { rule ->
+            if (rule.id !in current) {
+                current[rule.id] = rule
+                added++
+            }
+        }
+        if (added > 0) saveAutomationRules(current.values.toList())
+        added
     }
 
     fun learnedPreferences(): List<LearnedPreference> {

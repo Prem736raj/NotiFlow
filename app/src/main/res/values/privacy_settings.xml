@@ -1,0 +1,19 @@
+<resources>
+    <string name="privacy_settings_group">Privacy &amp; Security</string>
+    <string name="privacy_settings_copy_title">Auto-copy verification codes</string>
+    <string name="privacy_settings_copy_description">Automatically copy detected verification codes to the clipboard when notifications arrive.</string>
+    <string name="privacy_settings_previews_title">Hide sensitive previews</string>
+    <string name="privacy_settings_previews_description">Hide detected verification and financial content in previews; detection may miss some alerts.</string>
+    <string name="privacy_settings_expenses_title">Smart Bank &amp; UPI Expense Tracker</string>
+    <string name="privacy_settings_expenses_description">Derive offline expense transaction summaries from bank SMS and UPI notifications.</string>
+    <string name="privacy_settings_lock_title">App lock</string>
+    <string name="privacy_settings_lock_description">Require your device screen lock or fingerprint when opening NotiFlow.</string>
+    <string name="privacy_settings_lock_unavailable">Set up an Android screen lock first to enable app lock.</string>
+    <string name="privacy_settings_cleanup_title">Automatic history cleanup</string>
+    <string name="privacy_settings_cleanup_description">Remove stale alerts while keeping active, pinned, VIP, Later and scheduled reminder items.</string>
+    <string name="privacy_settings_retention">Retention period</string>
+    <string name="privacy_settings_retention_details">Eligible verification alerts can be removed after 2 days, promotions and spam after up to 14 days, and delivery alerts after up to 21 days. A shorter selected period applies sooner. Derived expense records are retained separately.</string>
+    <string name="privacy_settings_days">%1$d days</string>
+    <string name="privacy_settings_clean_now">Clean stale history now</string>
+    <string name="privacy_settings_policy">View Privacy Policy</string>
+</resources>

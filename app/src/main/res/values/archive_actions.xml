@@ -1,0 +1,28 @@
+<resources>
+    <string name="archive_export_entry">Export backup</string>
+    <string name="archive_restore_entry">Restore</string>
+    <string name="archive_export_title">Protect encrypted archive</string>
+    <string name="archive_export_explanation">Create a passphrase with at least 12 characters. You will need the same passphrase to decrypt this exported archive.</string>
+    <string name="archive_passphrase">Archive passphrase</string>
+    <string name="archive_export_share">Export encrypted archive</string>
+    <string name="archive_export_creating">Creating…</string>
+    <string name="archive_export_create">Create archive</string>
+    <string name="archive_open_title">Open encrypted archive</string>
+    <string name="archive_review">Review archive</string>
+    <string name="archive_open_explanation">Enter the passphrase used when this archive was exported. An incorrect passphrase will not change your data.</string>
+    <string name="archive_unknown">Unknown</string>
+    <string name="archive_preview">NotiFlow encrypted archive · version %1$d\nCreated: %2$s\nNotifications: %3$d\nVIP rules: %4$d\nAutomation rules: %5$d</string>
+    <string name="archive_scope">Includes notification records, VIP rules and automation rules. Saved media, expense records, wellbeing data and other settings are not included.</string>
+    <string name="archive_merge_explanation">Existing notifications with matching keys and automation rules with matching IDs are kept. New automation rules retain their saved enabled state and can affect future notifications. Pending reminders may alert soon if already due.</string>
+    <string name="archive_select_first">Select an archive first.</string>
+    <string name="archive_invalid_password">The passphrase is incorrect or the archive was damaged.</string>
+    <string name="archive_corrupt">This archive is invalid or damaged and could not be opened.</string>
+    <string name="archive_too_large">The archive exceeds the 32 MiB limit. Reduce stored history to create a smaller archive.</string>
+    <string name="archive_weak_password">The passphrase is too short or empty.</string>
+    <string name="archive_open_failed">Could not open this archive. Check the file and try again.</string>
+    <string name="archive_export_failed">Could not create the encrypted archive. Please try again.</string>
+    <string name="archive_share_failed">The encrypted archive was created, but Android could not open the share sheet. Please try again.</string>
+    <string name="archive_restore_success">Restored %1$d notifications, %2$d VIP rules, and %3$d automation rules.</string>
+    <string name="archive_reminder_retry"> Reminder scheduling could not be checked. NotiFlow will retry while running; review reminders in Later.</string>
+    <string name="archive_wait">Please wait…</string>
+</resources>

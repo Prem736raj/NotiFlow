@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class AutomationEngineTest {
 
@@ -126,6 +129,54 @@ class AutomationEngineTest {
 
         prefs.addAutomationRule(rule(id = "valid", keyword = "invoice"))
         assertEquals(listOf("valid"), prefs.automationRules().map { it.id })
+    }
+
+    @Test
+    fun restoreKeepsCurrentRulesAndCountsEachNewIdOnce() {
+        val prefs = UserPreferences(FakeSharedPreferences())
+        val current = rule(id = "existing", keyword = "updated", enabled = false)
+        val archived = rule(id = "existing", keyword = "old", action = AutomationAction.ARCHIVE)
+        val newRule = rule(id = "new", keyword = "invoice", action = AutomationAction.PIN)
+        prefs.addAutomationRule(current)
+
+        assertEquals(1, prefs.addAutomationRules(listOf(archived, newRule, newRule)))
+        assertEquals(listOf(current, newRule), prefs.automationRules())
+        assertEquals(0, prefs.addAutomationRules(listOf(archived, newRule)))
+        assertEquals(listOf(current, newRule), prefs.automationRules())
+    }
+
+    @Test
+    fun concurrentRestoreAndEditsKeepBothSetsOfRules() {
+        val storage = FakeSharedPreferences()
+        val editing = UserPreferences(storage)
+        val restoring = UserPreferences(storage)
+        val start = CountDownLatch(1)
+        val workers = Executors.newFixedThreadPool(2)
+        try {
+            val edits = workers.submit {
+                start.await()
+                repeat(80) { index ->
+                    editing.upsertAutomationRule(rule(id = "edit-$index", keyword = "edit"))
+                    editing.setVip("edit.$index", null, true)
+                }
+            }
+            val imports = workers.submit {
+                start.await()
+                repeat(80) { index ->
+                    restoring.addAutomationRules(listOf(rule(id = "archive-$index", keyword = "archive")))
+                    restoring.addVipRules(setOf("archive.$index|Sender"))
+                }
+            }
+            start.countDown()
+            edits.get(20, TimeUnit.SECONDS)
+            imports.get(20, TimeUnit.SECONDS)
+            assertEquals(160, editing.automationRules().size)
+            assertEquals(160, editing.vipRules().size)
+            assertTrue(editing.isVip("archive.0", "sender"))
+            assertEquals(0, restoring.addVipRules(setOf("archive.0|SENDER")))
+        } finally {
+            workers.shutdownNow()
+        }
     }
 
     private fun rule(

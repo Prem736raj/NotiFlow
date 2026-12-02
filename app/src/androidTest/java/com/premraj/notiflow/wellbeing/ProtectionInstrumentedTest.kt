@@ -225,7 +225,7 @@ class ProtectionInstrumentedTest {
         val component = "${context.packageName}/com.premraj.notiflow.wellbeing.protection.BrowserProtectionService"
         @Suppress("DEPRECATION")
         fun dismissSetup(root: android.view.accessibility.AccessibilityNodeInfo): Boolean {
-            for (label in listOf("Use without an account", "Accept & continue", "No thanks", "Got it")) {
+            for (label in listOf("Use without an account", "Accept & continue", "No thanks", "No, thanks", "Got it", "Don't allow", "Allow")) {
                 val nodes = root.findAccessibilityNodeInfosByText(label)
                 try {
                     val button = nodes.firstOrNull { it.isVisibleToUser && it.isClickable && it.isEnabled }
@@ -234,19 +234,27 @@ class ProtectionInstrumentedTest {
             }
             return false
         }
+        val browser = (listOf("com.android.chrome") + BrowserProfiles.packages).distinct().firstNotNullOfOrNull { pkg ->
+            context.packageManager.getLaunchIntentForPackage(pkg)?.let { pkg to it }
+        }
+        assertNotNull("Browser protection runtime test requires an installed browser from BrowserProfiles", browser)
+        val (browserPackage, browserLaunch) = browser!!
+        runCatching { shell("pm grant $browserPackage android.permission.POST_NOTIFICATIONS") }
+        val urlBarIds = BrowserProfiles.forPackage(browserPackage)?.urls.orEmpty() + setOf("search_box_text", "menu_button")
         try {
             // Complete first-run setup before sending the test navigation. Chrome can
             // discard its initial VIEW intent while onboarding, making the old test flaky.
-            context.startActivity(requireNotNull(context.packageManager.getLaunchIntentForPackage("com.android.chrome"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(browserLaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             withTimeout(45_000) {
                 var ready = false
                 while (!ready) {
                     val root = automation.rootInActiveWindow
                     if (root != null) try {
-                        if (root.packageName == "com.android.chrome" && !dismissSetup(root)) {
-                            ready = listOf("url_bar", "search_box_text", "menu_button").any { id ->
-                                val nodes = root.findAccessibilityNodeInfosByViewId("com.android.chrome:id/$id")
+                        val pkg = root.packageName?.toString()
+                        val isPermissionPrompt = pkg in setOf("com.android.permissioncontroller", "com.google.android.permissioncontroller")
+                        if ((pkg == browserPackage || isPermissionPrompt) && !dismissSetup(root) && pkg == browserPackage) {
+                            ready = urlBarIds.any { id ->
+                                val nodes = root.findAccessibilityNodeInfosByViewId("$browserPackage:id/$id")
                                 try { nodes.any { it.isVisibleToUser } }
                                 finally { @Suppress("DEPRECATION") nodes.forEach { it.recycle() } }
                             }
@@ -256,12 +264,19 @@ class ProtectionInstrumentedTest {
                 }
             }
             settings.set("keywords", true); settings.set("browser", true)
-            shell("settings put secure enabled_accessibility_services ${if (prior.isEmpty()) component else "$prior:$component"}")
+            val activeServices = (prior.split(':').filter { it.isNotBlank() && it != component } + component).joinToString(":")
+            if (component in prior.split(':') && !BrowserProtectionService.connected.value) {
+                val withoutComponent = prior.split(':').filter { it.isNotBlank() && it != component }.joinToString(":")
+                if (withoutComponent.isEmpty()) shell("settings delete secure enabled_accessibility_services")
+                else shell("settings put secure enabled_accessibility_services $withoutComponent")
+                delay(200)
+            }
+            shell("settings put secure enabled_accessibility_services $activeServices")
             shell("settings put secure accessibility_enabled 1")
             withTimeout(20_000) { while (!BrowserProtectionService.connected.value) delay(100) }
             // IANA example site; the synthetic keyword fragment is never sent to the server.
             context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com/#xxx"))
-                .setPackage("com.android.chrome").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                .setPackage(browserPackage).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             var blocked = false
             withTimeout(45_000) {
                 while (!blocked) {

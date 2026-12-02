@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.premraj.notiflow.OptInInstrumentationTest
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -17,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /** Explicit opt-in; a diagnostic on synthetic data, not a release performance gate. */
+@OptInInstrumentationTest
 @RunWith(AndroidJUnit4::class)
 class HistoryScaleInstrumentedTest {
     @Test

@@ -7,6 +7,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.premraj.notiflow.OptInInstrumentationTest
 import com.premraj.notiflow.wellbeing.data.WellbeingEntryPoint
 import com.premraj.notiflow.wellbeing.reduction.*
 import com.premraj.notiflow.wellbeing.shortvideo.*
@@ -17,7 +18,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Synthetic persisted impressions exercise the real overlay, not third-party detector accuracy. */
+/** Synthetic persisted impressions exercise the real overlay, not third-party detector accuracy. Requires a supported short-video app installed on the target device/emulator. */
+@OptInInstrumentationTest
 @RunWith(AndroidJUnit4::class)
 class ReductionEnforcementTest {
     @Test fun persistedShortCapSurvivesOverlaySamplingLossAndReleasesOnDetectorDisable() = runBlocking {
@@ -36,19 +38,29 @@ class ReductionEnforcementTest {
         val prior = shell("settings get secure enabled_accessibility_services").takeUnless { it == "null" }.orEmpty()
         val priorEnabled = shell("settings get secure accessibility_enabled")
         val component = "${context.packageName}/com.premraj.notiflow.wellbeing.reduction.ReductionAccessibilityService"
-        val pkg = ResourceDetector.YOUTUBE
-        val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-        assertNotNull("audit34 requires YouTube for this synthetic enforcement fixture", launch)
+        val targetApp = (listOf(ResourceDetector.YOUTUBE) + VideoDetectors.all.map { it.packageName }).distinct().firstNotNullOfOrNull { candidate ->
+            context.packageManager.getLaunchIntentForPackage(candidate)?.let { candidate to it }
+        }
+        assertNotNull("Synthetic enforcement fixture requires a supported short-video app (e.g., YouTube)", targetApp)
+        val (pkg, launch) = targetApp!!
+        runCatching { shell("pm grant $pkg android.permission.POST_NOTIFICATIONS") }
         val stamp = System.currentTimeMillis()
         try {
             settings.update { ReductionOptions(enabled = true, limits = listOf(AppLimit(pkg, shorts = 1)), doomThreshold = 0) }
             shortSettings.set("enabled", true)
             ShortVideoAccessibilityService.connected.value = true
             db.shortVideoDao().event(ShortVideoEvent(packageName = pkg, timestamp = stamp, kind = "SHORT", detectorVersion = 2))
-            shell("settings put secure enabled_accessibility_services ${if (prior.isEmpty()) component else "$prior:$component"}")
+            val activeServices = (prior.split(':').filter { it.isNotBlank() && it != component } + component).joinToString(":")
+            if (component in prior.split(':') && !ReductionAccessibilityService.connected.value) {
+                val withoutComponent = prior.split(':').filter { it.isNotBlank() && it != component }.joinToString(":")
+                if (withoutComponent.isEmpty()) shell("settings delete secure enabled_accessibility_services")
+                else shell("settings put secure enabled_accessibility_services $withoutComponent")
+                delay(200)
+            }
+            shell("settings put secure enabled_accessibility_services $activeServices")
             shell("settings put secure accessibility_enabled 1")
             await { ReductionAccessibilityService.connected.value }
-            context.startActivity(launch!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             // Supply fresh, confirmed mode metadata until the actual service shows the panel.
             withTimeout(25_000) {
                 while (find(context.getString(com.premraj.notiflow.R.string.wb_short_limit_hit)) == null) {

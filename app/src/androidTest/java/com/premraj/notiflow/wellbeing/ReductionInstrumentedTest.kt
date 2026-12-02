@@ -41,9 +41,11 @@ class ReductionInstrumentedTest {
         val prior = shell("settings get secure enabled_accessibility_services").takeUnless { it == "null" }.orEmpty()
         val priorEnabled = shell("settings get secure accessibility_enabled").takeIf { it == "1" } ?: "0"
         val component = "${context.packageName}/com.premraj.notiflow.wellbeing.reduction.ReductionAccessibilityService"
-        val clock = "com.google.android.deskclock"
-        val launch = context.packageManager.getLaunchIntentForPackage(clock)
-        assertNotNull("This audit34 runtime test needs the observed Clock app", launch)
+        val resolvedClock = listOf("com.google.android.deskclock", "com.android.deskclock").firstNotNullOfOrNull { pkg ->
+            context.packageManager.getLaunchIntentForPackage(pkg)?.let { pkg to it }
+        }
+        assertNotNull("This runtime test needs an observed Clock app", resolvedClock)
+        val (clock, launch) = resolvedClock!!
         suspend fun await(label: String, condition: () -> Boolean) {
             withTimeout(20_000) { while (!condition()) delay(100) }
             assertTrue(label, condition())
@@ -59,13 +61,20 @@ class ReductionInstrumentedTest {
             val minute = LocalTime.now().let { it.hour * 60 + it.minute }
             settings.update { ReductionOptions(enabled = true, focus = FocusSchedule("Focus", true,
                 (minute + 1439) % 1440, (minute + 3) % 1440, (1..7).toSet(), setOf(clock))) }
-            shell("settings put secure enabled_accessibility_services ${if (prior.isEmpty()) component else "$prior:$component"}")
+            val activeServices = (prior.split(':').filter { it.isNotBlank() && it != component } + component).joinToString(":")
+            if (component in prior.split(':') && !ReductionAccessibilityService.connected.value) {
+                val withoutComponent = prior.split(':').filter { it.isNotBlank() && it != component }.joinToString(":")
+                if (withoutComponent.isEmpty()) shell("settings delete secure enabled_accessibility_services")
+                else shell("settings put secure enabled_accessibility_services $withoutComponent")
+                delay(200)
+            }
+            shell("settings put secure enabled_accessibility_services $activeServices")
             shell("settings put secure accessibility_enabled 1")
             await("Service connected") { ReductionAccessibilityService.connected.value }
             val service = context.getSystemService(AccessibilityManager::class.java).getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
                 .first { it.resolveInfo.serviceInfo.name.endsWith("ReductionAccessibilityService") }
             assertEquals(0, service.capabilities and AccessibilityServiceInfo.CAPABILITY_CAN_RETRIEVE_WINDOW_CONTENT)
-            context.startActivity(launch!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             await("Focus pause shown") { find(local.getString(R.string.wb_focus_time)) != null }
             assertFalse(find(local.getString(R.string.wb_snooze))!!.isEnabled)
             assertFalse(find(local.getString(R.string.wb_review_limits))!!.isEnabled)

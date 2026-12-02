@@ -28,6 +28,17 @@ class CaptureServiceTest {
         withTimeout(10_000) { while (!check()) delay(100) }
         assertTrue(message,check())
     }
+    private suspend fun dismissKeyguard(timeoutMs: Long = 10_000) {
+        val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)
+        shell("input keyevent 224")
+        shell("wm dismiss-keyguard")
+        withTimeoutOrNull(timeoutMs) {
+            while (keyguard.isKeyguardLocked) {
+                shell("wm dismiss-keyguard")
+                delay(150)
+            }
+        }
+    }
     @Test fun serviceHonoursSavedIntentStopAndRevocationWithoutSyntheticEvents() = runBlocking {
         val graph=EntryPointAccessors.fromApplication(context,WellbeingEntryPoint::class.java)
         val settings=graph.settings()
@@ -37,6 +48,7 @@ class CaptureServiceTest {
         settings.setCapture(false)
         context.stopService(Intent(context,PickupService::class.java))
         shell("appops set ${context.packageName} GET_USAGE_STATS allow")
+        dismissKeyguard()
         val scenario=ActivityScenario.launch(MainActivity::class.java)
         try {
             settings.setConsent(true)
@@ -64,7 +76,7 @@ class CaptureServiceTest {
             awaitState("screen-on persisted") {
                 graph.database().dao().deviceEvents(since,System.currentTimeMillis()+1).count { it.kind=="PICKUP" }==1
             }
-            shell("wm dismiss-keyguard")
+            dismissKeyguard()
             ContextCompat.startForegroundService(context,Intent(context,PickupService::class.java).setAction(PickupService.ACTION_STOP))
             awaitState("notification stop persisted") { !settings.captureEnabled() && !PickupService.running.value }
             assertFalse(CaptureRecovery.start(context))
@@ -77,7 +89,7 @@ class CaptureServiceTest {
             settings.setCapture(false)
             context.stopService(Intent(context,PickupService::class.java))
             scenario.close()
-            shell("input keyevent 224"); shell("wm dismiss-keyguard")
+            dismissKeyguard()
             shell("appops set ${context.packageName} GET_USAGE_STATS $oldMode")
             settings.setConsent(consent)
             if (requested && consent) settings.setCapture(true)

@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.premraj.notiflow.OptInInstrumentationTest
 import com.premraj.notiflow.wellbeing.protection.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -16,6 +17,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 
+@OptInInstrumentationTest
 @RunWith(AndroidJUnit4::class)
 class ProtectionNetworkAcceptanceTest {
     @Test fun realAuthenticatedResolverReturnsBothAddressFamiliesWithoutChangingVpnSettings() = runBlocking {
@@ -62,7 +64,7 @@ class ProtectionNetworkAcceptanceTest {
             assertEquals(updated.size, lists.current().size)
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
-            check(directory.parentFile.canonicalFile == base.cacheDir.canonicalFile)
+            check(directory.parentFile?.canonicalFile == base.cacheDir.canonicalFile)
             directory.deleteRecursively()
         }
     }

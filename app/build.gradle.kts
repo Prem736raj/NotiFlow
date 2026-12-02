@@ -32,6 +32,12 @@ android {
         versionName = "0.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        val optInTestArgs = listOf("notiflowScale", "protectionNetworkProbe", "protectionUpdateProbe")
+        if (!project.hasProperty("includeOptInTests") &&
+            optInTestArgs.none { project.findProperty("android.testInstrumentationRunnerArguments.$it") == "true" }
+        ) {
+            testInstrumentationRunnerArguments["notAnnotation"] = "com.premraj.notiflow.OptInInstrumentationTest"
+        }
     }
 
     // The in-app language picker must work offline, regardless of the install locale.
